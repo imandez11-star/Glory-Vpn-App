@@ -41,13 +41,35 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val context = LocalContext.current
 
-            LaunchedEffect(uiState.themeMode) {
-                val style = if (uiState.themeMode == AppThemeMode.DARK) {
-                    SystemBarStyle.dark(Color.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { /* optional notification permission */ }
+
+            LaunchedEffect(Unit) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        try {
+                            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        } catch (_: Throwable) {
+                        }
+                    }
                 }
-                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+
+            LaunchedEffect(uiState.themeMode) {
+                try {
+                    val style = if (uiState.themeMode == AppThemeMode.DARK) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                } catch (_: Throwable) {
+                }
             }
 
             val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -61,11 +83,15 @@ class MainActivity : ComponentActivity() {
             }
 
             val launchConnectFlow: () -> Unit = {
-                val prepareIntent = VpnService.prepare(context)
-                if (prepareIntent != null) {
-                    vpnPermissionLauncher.launch(prepareIntent)
-                } else {
-                    viewModel.onVpnPermissionGrantedAndConnect()
+                try {
+                    val prepareIntent = VpnService.prepare(context)
+                    if (prepareIntent != null) {
+                        vpnPermissionLauncher.launch(prepareIntent)
+                    } else {
+                        viewModel.onVpnPermissionGrantedAndConnect()
+                    }
+                } catch (_: Throwable) {
+                    viewModel.onVpnPermissionDenied()
                 }
             }
 

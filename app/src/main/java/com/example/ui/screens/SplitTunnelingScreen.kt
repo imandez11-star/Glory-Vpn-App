@@ -2,7 +2,10 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -46,10 +49,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -382,12 +388,18 @@ private fun AppSplitRow(
 ) {
     val palette = LocalGloryColors.current
     val context = LocalContext.current
-    val iconBitmap: ImageBitmap? = remember(app.packageName) {
-        try {
-            val drawable = context.packageManager.getApplicationIcon(app.packageName)
-            drawableToImageBitmap(drawable)
-        } catch (_: Exception) {
-            null
+    var iconBitmap by remember(app.packageName) { mutableStateOf(SplitAppIconCache.get(app.packageName)) }
+
+    LaunchedEffect(app.packageName) {
+        if (iconBitmap == null) {
+            iconBitmap = withContext(Dispatchers.IO) {
+                try {
+                    val drawable = context.packageManager.getApplicationIcon(app.packageName)
+                    drawableToImageBitmap(drawable)?.also { SplitAppIconCache.put(app.packageName, it) }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
         }
     }
 
@@ -406,9 +418,10 @@ private fun AppSplitRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (iconBitmap != null) {
+            val currentIcon = iconBitmap
+            if (currentIcon != null) {
                 Image(
-                    bitmap = iconBitmap,
+                    bitmap = currentIcon,
                     contentDescription = app.appName,
                     modifier = Modifier
                         .size(38.dp)
@@ -453,11 +466,31 @@ private fun AppSplitRow(
     }
 }
 
-private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap {
-    val size = 96
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    drawable.setBounds(0, 0, size, size)
-    drawable.draw(canvas)
-    return bmp.asImageBitmap()
+private object SplitAppIconCache {
+    private val cache = LruCache<String, ImageBitmap>(120)
+    fun get(pkg: String): ImageBitmap? = synchronized(cache) { cache.get(pkg) }
+    fun put(pkg: String, bmp: ImageBitmap) = synchronized(cache) { cache.put(pkg, bmp) }
+}
+
+private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap? {
+    return try {
+        if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+            val src = drawable.bitmap
+            val safe = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE) {
+                src.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            } else {
+                src
+            }
+            return safe.asImageBitmap()
+        }
+        val mutated = drawable.constantState?.newDrawable()?.mutate() ?: drawable.mutate()
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        mutated.setBounds(0, 0, size, size)
+        mutated.draw(canvas)
+        bmp.asImageBitmap()
+    } catch (_: Throwable) {
+        null
+    }
 }

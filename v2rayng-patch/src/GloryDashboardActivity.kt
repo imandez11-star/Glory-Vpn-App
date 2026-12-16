@@ -234,11 +234,15 @@ class GloryDashboardActivity : ComponentActivity() {
                 }
 
                 AppConfig.MSG_MEASURE_DELAY_RESULT -> {
-                    @Suppress("DEPRECATION")
-                    val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        safeIntent.getSerializableExtra("content", ConnectionTestResult::class.java)
-                    } else {
-                        safeIntent.getSerializableExtra("content") as? ConnectionTestResult
+                    val result = try {
+                        @Suppress("DEPRECATION")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            safeIntent.getSerializableExtra("content", ConnectionTestResult::class.java)
+                        } else {
+                            safeIntent.getSerializableExtra("content") as? ConnectionTestResult
+                        }
+                    } catch (_: Throwable) {
+                        null
                     }
                     if (result != null) {
                         if (result.delayMillis > 0) {
@@ -294,17 +298,20 @@ class GloryDashboardActivity : ComponentActivity() {
         applySystemBars(isDark)
         loadSplitTunnelState()
 
-        ioExecutor.execute {
+        runBg {
             GlorySubscriptionBridge.ensureAssetsInitialized(this)
             val health = GloryDiagnosticsLog.inspectHealth(this)
-            runOnUiThread { assetHealth = health }
+            runUi { assetHealth = health }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                try {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (_: Throwable) {
+                }
             }
         }
 
@@ -354,9 +361,9 @@ class GloryDashboardActivity : ComponentActivity() {
                             onRefreshSub = { refreshFromCloudflare() },
                             onCopySubLink = { copyText("GloryVPN Sub", activeSub.subUrl, if (isPersian) "لینک اشتراک کپی شد" else "Subscription link copied") },
                             onOpenLogs = {
-                                ioExecutor.execute {
+                                runBg {
                                     val health = GloryDiagnosticsLog.inspectHealth(this)
-                                    runOnUiThread { assetHealth = health }
+                                    runUi { assetHealth = health }
                                 }
                                 currentScreen = GloryDashScreen.LOGS
                             },
@@ -364,7 +371,12 @@ class GloryDashboardActivity : ComponentActivity() {
                                 loadSplitTunnelState()
                                 currentScreen = GloryDashScreen.SPLIT_TUNNELING
                             },
-                            onOpenCoreSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+                            onOpenCoreSettings = {
+                                try {
+                                    startActivity(Intent(this, SettingsActivity::class.java))
+                                } catch (_: Throwable) {
+                                }
+                            },
                             onToggleTheme = { isDark = GlorySessionPrefs.toggleDarkMode(this) },
                             onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) },
                             onRequestLogout = { showLogoutDialog = true },
@@ -379,9 +391,9 @@ class GloryDashboardActivity : ComponentActivity() {
                             health = assetHealth,
                             onBack = { currentScreen = GloryDashScreen.HOME },
                             onCopyFullReport = {
-                                ioExecutor.execute {
+                                runBg {
                                     val report = GloryDiagnosticsLog.collectFullReport(this)
-                                    runOnUiThread {
+                                    runUi {
                                         copyText(
                                             "GloryVPN Logs",
                                             report,
@@ -391,7 +403,12 @@ class GloryDashboardActivity : ComponentActivity() {
                                 }
                             },
                             onClearLogs = { GloryDiagnosticsLog.clear() },
-                            onOpenNativeLogcat = { startActivity(Intent(this, LogcatActivity::class.java)) }
+                            onOpenNativeLogcat = {
+                                try {
+                                    startActivity(Intent(this, LogcatActivity::class.java))
+                                } catch (_: Throwable) {
+                                }
+                            }
                         )
                     }
 
@@ -471,13 +488,41 @@ class GloryDashboardActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun applySystemBars(dark: Boolean) {
-        val style = if (dark) {
-            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-        } else {
-            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+    private fun runBg(task: () -> Unit) {
+        if (ioExecutor.isShutdown) return
+        try {
+            ioExecutor.execute {
+                try {
+                    task()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
         }
-        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun runUi(task: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                try {
+                    task()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        try {
+            val style = if (dark) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+            enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun loadSplitTunnelState() {
@@ -540,7 +585,7 @@ class GloryDashboardActivity : ComponentActivity() {
         val results = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
         for (node in snapshot) {
-            ioExecutor.execute {
+            runBg {
                 val ping = GloryCloudflareClient.measureTcpPing(node.host, node.port)
                 results[node.guid] = ping
                 val left = remaining.decrementAndGet()
@@ -550,7 +595,7 @@ class GloryDashboardActivity : ComponentActivity() {
                     }
                     val sorted = GlorySubscriptionBridge.sortNodesByPing(updated)
                     val fastest = sorted.firstOrNull { (it.pingMs ?: -1) > 0 }
-                    runOnUiThread {
+                    runUi {
                         servers = sorted
                         isTestingPings = false
                         if (autoSelectBest && fastest != null) {
@@ -574,9 +619,9 @@ class GloryDashboardActivity : ComponentActivity() {
     private fun pingSingleServer(guid: String) {
         val target = servers.firstOrNull { it.guid == guid } ?: return
         servers = servers.map { if (it.guid == guid) it.copy(isTestingPing = true) else it }
-        ioExecutor.execute {
+        runBg {
             val ping = GloryCloudflareClient.measureTcpPing(target.host, target.port)
-            runOnUiThread {
+            runUi {
                 val updated = servers.map { if (it.guid == guid) it.copy(pingMs = ping, isTestingPing = false) else it }
                 servers = GlorySubscriptionBridge.sortNodesByPing(updated)
             }
@@ -673,21 +718,27 @@ class GloryDashboardActivity : ComponentActivity() {
             return
         }
 
-        val prepare = VpnService.prepare(this)
-        if (prepare != null) {
-            GloryDiagnosticsLog.log("PERM", "Launching system VpnService.prepare dialog", GloryLogLevel.INFO)
-            vpnPermissionLauncher.launch(prepare)
-        } else {
-            startTunnelNow()
+        try {
+            val prepare = VpnService.prepare(this)
+            if (prepare != null) {
+                GloryDiagnosticsLog.log("PERM", "Launching system VpnService.prepare dialog", GloryLogLevel.INFO)
+                vpnPermissionLauncher.launch(prepare)
+            } else {
+                startTunnelNow()
+            }
+        } catch (t: Throwable) {
+            isConnecting = false
+            coreErrorBanner = t.message ?: "VPN permission error"
+            GloryDiagnosticsLog.log("PERM", "VpnService.prepare failed: ${t.message}", GloryLogLevel.ERROR)
         }
     }
 
     private fun startTunnelNow() {
         mainHandler.removeCallbacks(connectTimeoutWatchdog)
         mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
-        ioExecutor.execute {
+        runBg {
             GlorySubscriptionBridge.ensureAssetsInitialized(this)
-            runOnUiThread {
+            runUi {
                 val started = GlorySubscriptionBridge.startV2Ray(this)
                 if (!started) {
                     mainHandler.removeCallbacks(connectTimeoutWatchdog)
@@ -704,12 +755,12 @@ class GloryDashboardActivity : ComponentActivity() {
         isRefreshing = true
         val parts = GloryPanelParts(currentSub.panelOrigin, currentSub.token, currentSub.subUrl)
 
-        ioExecutor.execute {
+        runBg {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
                     GlorySessionPrefs.save(this, res.info)
                     GlorySubscriptionBridge.importAndSyncSubscription(this, res.info)
-                    runOnUiThread {
+                    runUi {
                         isRefreshing = false
                         subInfo = res.info
                         reloadServersAndAutoPing()
@@ -722,13 +773,13 @@ class GloryDashboardActivity : ComponentActivity() {
                 }
                 is GloryCheckResult.Rejected -> {
                     GlorySubscriptionBridge.clearAllGloryData(this)
-                    runOnUiThread {
+                    runUi {
                         isRefreshing = false
                         returnToLogin(res.reason)
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
-                    runOnUiThread {
+                    runUi {
                         isRefreshing = false
                         Toast.makeText(
                             this,
@@ -1203,7 +1254,9 @@ private fun ProdHeroConnectOrb(
     ) {
         Box(modifier = Modifier.size(206.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius = (size.minDimension / 2f) * if (isConnected || isConnecting) pulse else 0.94f
+                if (size.minDimension <= 0f) return@Canvas
+                val radius = ((size.minDimension / 2f) * if (isConnected || isConnecting) pulse else 0.94f)
+                    .coerceAtLeast(1f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         listOf(accent.copy(alpha = if (isConnected) 0.28f else 0.14f), Color.Transparent),
@@ -1213,7 +1266,7 @@ private fun ProdHeroConnectOrb(
                 )
                 drawCircle(
                     color = accent.copy(alpha = if (isConnected || isConnecting) 0.45f else 0.20f),
-                    radius = size.minDimension * 0.42f,
+                    radius = (size.minDimension * 0.42f).coerceAtLeast(1f),
                     style = Stroke(width = 2.dp.toPx())
                 )
             }

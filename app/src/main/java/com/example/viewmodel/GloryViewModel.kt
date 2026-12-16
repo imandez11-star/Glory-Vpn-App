@@ -27,10 +27,12 @@ import com.example.model.SubscriptionInfo
 import com.example.model.SubscriptionLinkParts
 import com.example.ui.strings.stringsFor
 import com.example.vpn.GloryVpnService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +40,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -145,14 +149,23 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     startTimer(tunnel.startedAtMs)
                 } else {
                     stopTimer()
+                    val err = tunnel.lastError
+                    if (!err.isNullOrBlank()) {
+                        appendLog("VPN", "Tunnel failed: $err", LogLevel.ERROR)
+                    }
                     _uiState.update { current ->
                         if (current.connectionState is ConnectionState.Connected ||
-                            current.connectionState is ConnectionState.Disconnecting
+                            current.connectionState is ConnectionState.Disconnecting ||
+                            (!err.isNullOrBlank() && current.connectionState is ConnectionState.Connecting)
                         ) {
-                            appendLog("VPN", "Tunnel disconnected", LogLevel.INFO)
+                            if (err.isNullOrBlank()) {
+                                appendLog("VPN", "Tunnel disconnected", LogLevel.INFO)
+                            }
                             current.copy(
                                 connectionState = ConnectionState.Disconnected,
-                                elapsedSeconds = 0L
+                                elapsedSeconds = 0L,
+                                bannerMessage = err ?: current.bannerMessage,
+                                isBannerError = if (err != null) true else current.isBannerError
                             )
                         } else {
                             current
@@ -481,41 +494,64 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         }
         appendLog("PING", "Testing latency for ${currentServers.size} servers...", LogLevel.INFO)
 
-        val measured = currentServers.map { node ->
-            viewModelScope.async {
-                val latency = repository.measureTcpLatency(node.host, node.port)
-                node.id to latency
+        try {
+            val gate = Semaphore(permits = 12)
+            val measured = coroutineScope {
+                currentServers.map { node ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            val latency = repository.measureTcpLatency(node.host, node.port)
+                            node.id to latency
+                        }
+                    }
+                }.awaitAll().toMap()
             }
-        }.awaitAll().toMap()
 
-        _uiState.update { state ->
-            val updated = state.servers.map { node ->
-                node.copy(
-                    pingMs = measured[node.id] ?: -1,
-                    isTestingPing = false
+            _uiState.update { state ->
+                val updated = state.servers.map { node ->
+                    node.copy(
+                        pingMs = measured[node.id] ?: -1,
+                        isTestingPing = false
+                    )
+                }
+                val sorted = sortServersByPing(updated)
+                val bestId = if (autoSelectFastest) {
+                    sorted.firstOrNull { (it.pingMs ?: -1) > 0 }?.id ?: state.selectedServerId
+                } else {
+                    state.selectedServerId
+                }
+                state.copy(
+                    isTestingAllPings = false,
+                    servers = sorted,
+                    selectedServerId = bestId
                 )
             }
-            val sorted = sortServersByPing(updated)
-            val bestId = if (autoSelectFastest) {
-                sorted.firstOrNull { (it.pingMs ?: -1) > 0 }?.id ?: state.selectedServerId
-            } else {
-                state.selectedServerId
-            }
-            state.copy(
-                isTestingAllPings = false,
-                servers = sorted,
-                selectedServerId = bestId
-            )
-        }
 
-        val top = _uiState.value.servers.firstOrNull { (it.pingMs ?: -1) > 0 }
-        if (top != null) {
-            if (autoSelectFastest) {
-                preferencesStore.saveSelectedServer(top.id)
+            val top = _uiState.value.servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+            if (top != null) {
+                if (autoSelectFastest) {
+                    preferencesStore.saveSelectedServer(top.id)
+                }
+                appendLog("PING", "Sorted ascending. Fastest: ${top.remark} (${top.pingMs} ms)", LogLevel.SUCCESS)
+            } else {
+                appendLog("PING", "Ping sweep complete (no reachable TCP replies)", LogLevel.WARN)
             }
-            appendLog("PING", "Sorted ascending. Fastest: ${top.remark} (${top.pingMs} ms)", LogLevel.SUCCESS)
-        } else {
-            appendLog("PING", "Ping sweep complete (no reachable TCP replies)", LogLevel.WARN)
+        } catch (ce: CancellationException) {
+            _uiState.update { state ->
+                state.copy(
+                    isTestingAllPings = false,
+                    servers = state.servers.map { it.copy(isTestingPing = false) }
+                )
+            }
+            throw ce
+        } catch (e: Throwable) {
+            appendLog("PING", "Ping sweep interrupted: ${e.message}", LogLevel.WARN)
+            _uiState.update { state ->
+                state.copy(
+                    isTestingAllPings = false,
+                    servers = state.servers.map { it.copy(isTestingPing = false) }
+                )
+            }
         }
     }
 
@@ -626,24 +662,40 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true) }
             val apps = withContext(Dispatchers.IO) {
-                val pm = getApplication<Application>().packageManager
-                val selfPkg = getApplication<Application>().packageName
-                pm.getInstalledApplications(0)
-                    .filter { it.packageName != selfPkg }
-                    .map { info ->
-                        val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                        val label = try {
-                            pm.getApplicationLabel(info).toString()
-                        } catch (_: Exception) {
-                            info.packageName
-                        }
-                        InstalledAppItem(
-                            packageName = info.packageName,
-                            appName = label,
-                            isSystemApp = isSys
-                        )
+                try {
+                    val pm = getApplication<Application>().packageManager
+                    val selfPkg = getApplication<Application>().packageName
+                    val raw = try {
+                        pm.getInstalledApplications(0)
+                    } catch (_: Throwable) {
+                        emptyList()
                     }
-                    .sortedWith(compareBy<InstalledAppItem>({ it.isSystemApp }, { it.appName.lowercase(Locale.US) }))
+                    val launcherApps = try {
+                        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                        pm.queryIntentActivities(mainIntent, 0).mapNotNull { it.activityInfo?.applicationInfo }
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    (raw + launcherApps)
+                        .distinctBy { it.packageName }
+                        .filter { it.packageName != selfPkg }
+                        .map { info ->
+                            val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                            val label = try {
+                                pm.getApplicationLabel(info).toString().ifBlank { info.packageName }
+                            } catch (_: Throwable) {
+                                info.packageName
+                            }
+                            InstalledAppItem(
+                                packageName = info.packageName,
+                                appName = label,
+                                isSystemApp = isSys
+                            )
+                        }
+                        .sortedWith(compareBy<InstalledAppItem>({ it.isSystemApp }, { it.appName.lowercase(Locale.US) }))
+                } catch (_: Throwable) {
+                    emptyList()
+                }
             }
             _uiState.update { it.copy(installedApps = apps, isLoadingApps = false) }
         }
@@ -727,19 +779,41 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
             putExtra(GloryVpnService.EXTRA_SPLIT_BYPASS, split.mode == SplitTunnelMode.BYPASS_SELECTED)
             putStringArrayListExtra(GloryVpnService.EXTRA_SPLIT_PACKAGES, ArrayList(split.selectedPackages))
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(intent)
-        } else {
-            ctx.startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        } catch (t: Throwable) {
+            appendLog("VPN", "Failed to launch VPN service: ${t.message}", LogLevel.ERROR)
+            _uiState.update {
+                it.copy(
+                    connectionState = ConnectionState.Disconnected,
+                    bannerMessage = t.message ?: "Unable to start VPN service",
+                    isBannerError = true
+                )
+            }
         }
     }
 
     private fun stopVpnService() {
         val ctx = getApplication<Application>()
-        val intent = Intent(ctx, GloryVpnService::class.java).apply {
-            action = GloryVpnService.ACTION_STOP
+        try {
+            if (GloryVpnService.activeTunnel.value.isRunning) {
+                val intent = Intent(ctx, GloryVpnService::class.java).apply {
+                    action = GloryVpnService.ACTION_STOP
+                }
+                ctx.startService(intent)
+            } else {
+                ctx.stopService(Intent(ctx, GloryVpnService::class.java))
+            }
+        } catch (_: Throwable) {
+            try {
+                ctx.stopService(Intent(ctx, GloryVpnService::class.java))
+            } catch (_: Throwable) {
+            }
         }
-        ctx.startService(intent)
     }
 
     private fun startTimer(startedAtMs: Long) {

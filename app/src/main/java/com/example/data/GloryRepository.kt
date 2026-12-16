@@ -44,12 +44,16 @@ class GloryRepository {
     suspend fun verifyAndFetchSubscription(parts: SubscriptionLinkParts): VerificationResult =
         withContext(Dispatchers.IO) {
             val checkUrl = "${parts.origin}/api/app/check/${parts.token}"
-            val checkRequest = Request.Builder()
-                .url(checkUrl)
-                .get()
-                .header("Accept", "application/json")
-                .header("User-Agent", "GloryVPN-Android/1.0")
-                .build()
+            val checkRequest = try {
+                Request.Builder()
+                    .url(checkUrl)
+                    .get()
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "GloryVPN-Android/1.0")
+                    .build()
+            } catch (e: Exception) {
+                return@withContext VerificationResult.NetworkError(e.localizedMessage ?: "Invalid URL")
+            }
 
             val checkResponse: AppCheckResponse
             try {
@@ -79,7 +83,7 @@ class GloryRepository {
                     }
                     checkResponse = parsed
                 }
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 return@withContext VerificationResult.NetworkError(e.localizedMessage ?: "Connection failed")
             }
 
@@ -104,7 +108,7 @@ class GloryRepository {
                             ?.let { brandName = it }
                     }
                 }
-            } catch (_: IOException) {
+            } catch (_: Exception) {
                 // Keep empty node list if sub fetch temporarily fails after check passed
             }
 
@@ -132,7 +136,7 @@ class GloryRepository {
 
     suspend fun measureTcpLatency(host: String, port: Int, timeoutMs: Int = 2500): Int =
         withContext(Dispatchers.IO) {
-            if (host.isBlank() || port <= 0) return@withContext -1
+            if (host.isBlank() || port !in 1..65535) return@withContext -1
             val start = System.nanoTime()
             try {
                 Socket().use { socket ->
@@ -140,7 +144,7 @@ class GloryRepository {
                 }
                 val elapsedMs = ((System.nanoTime() - start) / 1_000_000L).toInt()
                 elapsedMs.coerceAtLeast(1)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 -1
             }
         }

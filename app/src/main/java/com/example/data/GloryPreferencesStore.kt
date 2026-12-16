@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
@@ -16,6 +17,7 @@ import com.example.model.SplitTunnelConfig
 import com.example.model.SplitTunnelMode
 import com.example.model.SubscriptionInfo
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.gloryDataStore by preferencesDataStore(name = "glory_vpn_prefs")
@@ -43,7 +45,9 @@ class GloryPreferencesStore(private val context: Context) {
         val SPLIT_PACKAGES = stringSetPreferencesKey("split_tunnel_packages")
     }
 
-    val sessionFlow: Flow<PersistedSession> = context.gloryDataStore.data.map { prefs ->
+    val sessionFlow: Flow<PersistedSession> = context.gloryDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs ->
         val subUrl = prefs[Keys.SUB_URL]
         val origin = prefs[Keys.PANEL_ORIGIN]
         val token = prefs[Keys.TOKEN]

@@ -124,36 +124,41 @@ object GlorySubscriptionBridge {
     }
 
     fun listServers(): List<GloryV2rayNode> {
-        val subGuids = MmkvManager.decodeServerList(GLORY_SUB_ID)
-        val guids = if (subGuids.isNotEmpty()) subGuids else MmkvManager.decodeAllServerList()
+        return try {
+            val subGuids = MmkvManager.decodeServerList(GLORY_SUB_ID)
+            val guids = (if (subGuids.isNotEmpty()) subGuids else MmkvManager.decodeAllServerList()).distinct()
 
-        val result = mutableListOf<GloryV2rayNode>()
-        for (guid in guids) {
-            val cfg = MmkvManager.decodeServerConfig(guid) ?: continue
-            val remarks = cfg.remarks.ifBlank { "Glory Server" }
-            val server = cfg.server.orEmpty()
-            val port = cfg.serverPort?.toIntOrNull() ?: 443
-            val protocol = cfg.configType.name.uppercase()
-            val net = cfg.network.orEmpty().uppercase()
-            val sec = cfg.security.orEmpty().uppercase()
-            val transport = listOf(net, sec).filter { it.isNotBlank() && it != "NONE" }.joinToString(" • ")
+            val result = mutableListOf<GloryV2rayNode>()
+            for (guid in guids) {
+                val cfg = MmkvManager.decodeServerConfig(guid) ?: continue
+                val remarks = cfg.remarks.ifBlank { "Glory Server" }
+                val server = cfg.server.orEmpty()
+                val port = cfg.serverPort?.toIntOrNull() ?: 443
+                val protocol = cfg.configType.name.uppercase()
+                val net = cfg.network.orEmpty().uppercase()
+                val sec = cfg.security.orEmpty().uppercase()
+                val transport = listOf(net, sec).filter { it.isNotBlank() && it != "NONE" }.joinToString(" • ")
 
-            if (server == "127.0.0.1" && (remarks.startsWith("👤") || remarks.startsWith("⚠️"))) {
-                continue
-            }
+                if (server == "127.0.0.1" && (remarks.startsWith("👤") || remarks.startsWith("⚠️"))) {
+                    continue
+                }
 
-            result.add(
-                GloryV2rayNode(
-                    guid = guid,
-                    remark = remarks,
-                    protocol = protocol,
-                    host = server,
-                    port = port,
-                    transport = transport
+                result.add(
+                    GloryV2rayNode(
+                        guid = guid,
+                        remark = remarks,
+                        protocol = protocol,
+                        host = server,
+                        port = port,
+                        transport = transport
+                    )
                 )
-            )
+            }
+            result.distinctBy { it.guid }
+        } catch (e: Throwable) {
+            GloryDiagnosticsLog.log("SUB", "listServers error: ${e.message}", GloryLogLevel.ERROR)
+            emptyList()
         }
-        return result
     }
 
     fun sortNodesByPing(nodes: List<GloryV2rayNode>): List<GloryV2rayNode> {
@@ -171,33 +176,43 @@ object GlorySubscriptionBridge {
         )
     }
 
-    fun getSelectedServerGuid(): String? = MmkvManager.getSelectServer()
+    fun getSelectedServerGuid(): String? = try { MmkvManager.getSelectServer() } catch (_: Throwable) { null }
 
     fun selectServer(guid: String) {
-        MmkvManager.setSelectServer(guid)
-        val cfg = MmkvManager.decodeServerConfig(guid)
-        GloryDiagnosticsLog.log("NODE", "Selected: ${cfg?.remarks ?: guid} (${cfg?.configType?.name ?: "?"})", GloryLogLevel.INFO)
+        try {
+            MmkvManager.setSelectServer(guid)
+            val cfg = MmkvManager.decodeServerConfig(guid)
+            GloryDiagnosticsLog.log("NODE", "Selected: ${cfg?.remarks ?: guid} (${cfg?.configType?.name ?: "?"})", GloryLogLevel.INFO)
+        } catch (_: Throwable) {
+        }
     }
 
-    fun isVpnMode(): Boolean = SettingsManager.isVpnMode()
+    fun isVpnMode(): Boolean = try { SettingsManager.isVpnMode() } catch (_: Throwable) { true }
 
     // --- Native v2rayNG Split Tunneling (Per-App Proxy) MMKV Bridge ---
-    fun isSplitTunnelEnabled(): Boolean = MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY, false)
+    fun isSplitTunnelEnabled(): Boolean = try { MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY, false) } catch (_: Throwable) { false }
 
-    fun isSplitTunnelBypass(): Boolean = MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS, true)
+    fun isSplitTunnelBypass(): Boolean = try { MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS, true) } catch (_: Throwable) { true }
 
-    fun getSplitTunnelPackages(): Set<String> =
+    fun getSplitTunnelPackages(): Set<String> = try {
         MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET)?.toSet() ?: emptySet()
+    } catch (_: Throwable) {
+        emptySet()
+    }
 
     fun saveSplitTunnelSettings(enabled: Boolean, bypassApps: Boolean, packages: Set<String>) {
-        MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, enabled)
-        MmkvManager.encodeSettings(AppConfig.PREF_BYPASS_APPS, bypassApps)
-        MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY_SET, packages.toMutableSet())
-        GloryDiagnosticsLog.log(
-            "SPLIT",
-            "Updated Split Tunneling: enabled=$enabled, bypass=$bypassApps, apps=${packages.size}",
-            GloryLogLevel.INFO
-        )
+        try {
+            MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, enabled)
+            MmkvManager.encodeSettings(AppConfig.PREF_BYPASS_APPS, bypassApps)
+            MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY_SET, packages.toMutableSet())
+            GloryDiagnosticsLog.log(
+                "SPLIT",
+                "Updated Split Tunneling: enabled=$enabled, bypass=$bypassApps, apps=${packages.size}",
+                GloryLogLevel.INFO
+            )
+        } catch (e: Throwable) {
+            GloryDiagnosticsLog.log("SPLIT", "Failed saving split settings: ${e.message}", GloryLogLevel.ERROR)
+        }
     }
 
     fun startV2Ray(context: Context): Boolean {

@@ -1,0 +1,134 @@
+package com.example
+
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import com.example.model.AppLanguage
+import com.example.model.AppLogEntry
+import com.example.model.AppThemeMode
+import com.example.model.AuthState
+import com.example.model.ConnectionState
+import com.example.model.InstalledAppItem
+import com.example.model.LogLevel
+import com.example.model.ProxyProtocol
+import com.example.model.ServerNode
+import com.example.model.SplitTunnelConfig
+import com.example.model.SubscriptionInfo
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.LogsScreen
+import com.example.ui.screens.SplitTunnelingScreen
+import com.example.ui.theme.GloryVpnTheme
+import com.example.viewmodel.GloryUiState
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class GloryScreensRenderTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private fun sampleState(theme: AppThemeMode = AppThemeMode.DARK, lang: AppLanguage = AppLanguage.FA): GloryUiState {
+        val sub = SubscriptionInfo(
+            username = "testuser",
+            daysLeft = 24,
+            totalGB = 100.0,
+            usedBytes = 12L * 1024 * 1024 * 1024,
+            expireAt = System.currentTimeMillis() + 24L * 86400_000L,
+            subUrl = "https://example.com/sub/token123",
+            panelOrigin = "https://example.com",
+            token = "token123",
+            brandName = "GLORY VPN"
+        )
+        val nodes = listOf(
+            ServerNode("id1", "Germany #1", ProxyProtocol.VLESS, "1.1.1.1", 443, "REALITY", "TCP", "vless://1", pingMs = 85),
+            ServerNode("id2", "Finland #2", ProxyProtocol.TROJAN, "2.2.2.2", 443, "TLS", "WS", "trojan://2", pingMs = 140),
+            ServerNode("id3", "Offline #3", ProxyProtocol.VMESS, "3.3.3.3", 443, "TLS", "GRPC", "vmess://3", pingMs = -1)
+        )
+        return GloryUiState(
+            language = lang,
+            themeMode = theme,
+            authState = AuthState.Authenticated,
+            subscription = sub,
+            servers = nodes,
+            selectedServerId = "id1",
+            autoBestServer = true,
+            connectionState = ConnectionState.Connected(System.currentTimeMillis() - 5000L, "Germany #1"),
+            elapsedSeconds = 5L,
+            logs = listOf(
+                AppLogEntry(1L, "12:00:01", "VPN", "Connected OK", LogLevel.SUCCESS),
+                AppLogEntry(2L, "12:00:02", "AUTH", "Test error", LogLevel.ERROR)
+            ),
+            appVersionText = "v1.0.0 (1)"
+        )
+    }
+
+    @Test
+    fun `dashboard and drawer render in dark and light mode without crashing`() {
+        composeRule.setContent {
+            GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.DARK) {
+                DashboardScreen(
+                    uiState = sampleState(AppThemeMode.DARK, AppLanguage.FA),
+                    onConnectClick = {},
+                    onDisconnectClick = {},
+                    onBestServerConnectClick = {},
+                    onSelectServer = {},
+                    onTestAllPings = {},
+                    onTestSinglePing = {},
+                    onRefreshSubscription = {},
+                    onToggleLanguage = {},
+                    onToggleTheme = {},
+                    onNavigate = {},
+                    onCopySubLink = {},
+                    onDismissBanner = {},
+                    onLogoutConfirmed = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer_subscriber_card").assertExists()
+    }
+
+    @Test
+    fun `logs screen renders without crashing`() {
+        composeRule.setContent {
+            GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.LIGHT) {
+                LogsScreen(
+                    logs = sampleState().logs,
+                    onBack = {},
+                    onClearLogs = {},
+                    onCopiedToast = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `split tunneling screen renders without crashing`() {
+        composeRule.setContent {
+            GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.DARK) {
+                SplitTunnelingScreen(
+                    config = SplitTunnelConfig(enabled = true, selectedPackages = setOf("com.example")),
+                    installedApps = listOf(
+                        InstalledAppItem("com.example", "Glory VPN", false),
+                        InstalledAppItem("com.android.settings", "Settings", true)
+                    ),
+                    isLoadingApps = false,
+                    onBack = {},
+                    onToggleEnabled = {},
+                    onChangeMode = {},
+                    onTogglePackage = {},
+                    onSetPackages = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+    }
+}

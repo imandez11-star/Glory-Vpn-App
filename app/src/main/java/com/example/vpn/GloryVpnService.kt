@@ -5,9 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,40 +18,70 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Android VpnService controller for the Glory VPN standalone preview app.
- * Supports Split Tunneling (Bypass / Allow-Only) and a rich foreground notification
- * with live chronometer duration and one-tap Disconnect action.
+ * - Immediately promotes to foreground with FOREGROUND_SERVICE_TYPE_SPECIAL_USE (API 34+)
+ *   and a valid monochrome vector small icon to prevent RemoteServiceException and
+ *   ForegroundServiceDidNotStartInTimeException on Android 12-16.
+ * - Supports Split Tunneling (Bypass / Allow-Only) and a rich foreground notification
+ *   with live chronometer duration and one-tap Disconnect action.
  */
 class GloryVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        when (action) {
             ACTION_STOP -> {
                 teardownTunnel()
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                safeStopForeground()
                 stopSelf()
                 return START_NOT_STICKY
             }
+
             ACTION_START -> {
                 val serverName = intent.getStringExtra(EXTRA_SERVER_NAME).orEmpty().ifBlank { "Glory Node" }
                 val splitEnabled = intent.getBooleanExtra(EXTRA_SPLIT_ENABLED, false)
                 val splitBypass = intent.getBooleanExtra(EXTRA_SPLIT_BYPASS, true)
                 val splitPackages = intent.getStringArrayListExtra(EXTRA_SPLIT_PACKAGES)?.toSet() ?: emptySet()
-                establishTunnel(serverName, splitEnabled, splitBypass, splitPackages)
+                val startedAt = System.currentTimeMillis()
+
+                // CRITICAL for startForegroundService(): enter foreground IMMEDIATELY before VPN setup
+                if (!enterForegroundSafely(serverName, startedAt)) {
+                    _activeTunnel.value = TunnelStatus(isRunning = false, lastError = "Notification init failed")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                establishTunnel(serverName, startedAt, splitEnabled, splitBypass, splitPackages)
                 return START_STICKY
             }
         }
         return START_NOT_STICKY
     }
 
+    private fun enterForegroundSafely(serverName: String, startedAtMs: Long): Boolean {
+        return try {
+            val notification = buildNotification(serverName, startedAtMs)
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun establishTunnel(
         serverName: String,
+        startedAtMs: Long,
         splitEnabled: Boolean,
         splitBypass: Boolean,
         splitPackages: Set<String>
     ) {
-        teardownTunnel()
+        closeInterfaceOnly()
         try {
             val builder = Builder()
                 .setSession("Glory VPN • $serverName")
@@ -58,16 +90,29 @@ class GloryVpnService : VpnService() {
 
             applySplitTunneling(builder, splitEnabled, splitBypass, splitPackages)
 
-            vpnInterface = builder.establish()
-            val startedAt = System.currentTimeMillis()
-            startForeground(NOTIFICATION_ID, buildNotification(serverName, startedAt))
+            val established = builder.establish()
+            vpnInterface = established
+            if (established != null) {
+                _activeTunnel.value = TunnelStatus(
+                    isRunning = true,
+                    serverName = serverName,
+                    startedAtMs = startedAtMs,
+                    lastError = null
+                )
+            } else {
+                _activeTunnel.value = TunnelStatus(
+                    isRunning = false,
+                    lastError = "VPN interface not established (permission missing or revoked)"
+                )
+                safeStopForeground()
+                stopSelf()
+            }
+        } catch (t: Throwable) {
             _activeTunnel.value = TunnelStatus(
-                isRunning = vpnInterface != null,
-                serverName = serverName,
-                startedAtMs = startedAt
+                isRunning = false,
+                lastError = t.message ?: t.javaClass.simpleName
             )
-        } catch (_: Exception) {
-            _activeTunnel.value = TunnelStatus(isRunning = false)
+            safeStopForeground()
             stopSelf()
         }
     }
@@ -81,7 +126,7 @@ class GloryVpnService : VpnService() {
         if (!splitEnabled || splitPackages.isEmpty()) {
             try {
                 builder.addDisallowedApplication(packageName)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             return
         }
@@ -90,32 +135,53 @@ class GloryVpnService : VpnService() {
             disallowed.forEach { pkg ->
                 try {
                     builder.addDisallowedApplication(pkg)
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
         } else {
             val allowed = splitPackages - packageName
+            var addedCount = 0
             allowed.forEach { pkg ->
                 try {
                     builder.addAllowedApplication(pkg)
-                } catch (_: Exception) {
+                    addedCount++
+                } catch (_: Throwable) {
+                }
+            }
+            if (addedCount == 0) {
+                try {
+                    builder.addDisallowedApplication(packageName)
+                } catch (_: Throwable) {
                 }
             }
         }
     }
 
-    private fun teardownTunnel() {
+    private fun closeInterfaceOnly() {
         try {
             vpnInterface?.close()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             vpnInterface = null
-            _activeTunnel.value = TunnelStatus(isRunning = false)
+        }
+    }
+
+    private fun teardownTunnel() {
+        closeInterfaceOnly()
+        _activeTunnel.value = TunnelStatus(isRunning = false)
+    }
+
+    private fun safeStopForeground() {
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {
         }
     }
 
     override fun onRevoke() {
         teardownTunnel()
+        safeStopForeground()
+        stopSelf()
         super.onRevoke()
     }
 
@@ -165,7 +231,7 @@ class GloryVpnService : VpnService() {
             .setContentTitle("⚡ Glory VPN • $serverName")
             .setContentText("متصل و ایمن  •  Tunnel Active")
             .setSubText("Glory VPN")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_vpn_notification)
             .setColor(0xFF0284C7.toInt())
             .setWhen(startedAtMs)
             .setShowWhen(true)
@@ -186,7 +252,8 @@ class GloryVpnService : VpnService() {
     data class TunnelStatus(
         val isRunning: Boolean = false,
         val serverName: String = "",
-        val startedAtMs: Long = 0L
+        val startedAtMs: Long = 0L,
+        val lastError: String? = null
     )
 
     companion object {

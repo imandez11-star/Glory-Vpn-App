@@ -24,8 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Language
@@ -277,7 +277,7 @@ fun GloryDrawerContent(
                 strings.splitOffLabel
             }
             DrawerActionItem(
-                icon = Icons.Outlined.CallSplit,
+                icon = Icons.AutoMirrored.Outlined.CallSplit,
                 iconTint = palette.accent,
                 title = strings.splitTunnelTitle,
                 badgeText = splitBadge,
@@ -367,7 +367,7 @@ fun GloryDrawerContent(
                 onClick = onRequestLogout
             )
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // App Version Footer
             Surface(

@@ -96,7 +96,7 @@ class GloryLoginActivity : ComponentActivity() {
         applySystemBars(isDark)
 
         // Pre-extract geoip.dat / geosite.dat early in background
-        executor.execute { GlorySubscriptionBridge.ensureAssetsInitialized(this) }
+        runBg { GlorySubscriptionBridge.ensureAssetsInitialized(this) }
 
         val reasonFromRedirect = intent.getStringExtra(EXTRA_LOGOUT_REASON)
         if (!reasonFromRedirect.isNullOrBlank()) {
@@ -135,25 +135,53 @@ class GloryLoginActivity : ComponentActivity() {
         }
     }
 
-    private fun applySystemBars(dark: Boolean) {
-        val style = if (dark) {
-            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-        } else {
-            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+    private fun runBg(task: () -> Unit) {
+        if (executor.isShutdown) return
+        try {
+            executor.execute {
+                try {
+                    task()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
         }
-        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun runUi(task: () -> Unit) {
+        if (isFinishing || isDestroyed) return
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                try {
+                    task()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        try {
+            val style = if (dark) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+            enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun validateExistingSession(saved: GlorySubInfo) {
         isVerifying = true
         val parts = GloryPanelParts(saved.panelOrigin, saved.token, saved.subUrl)
-        executor.execute {
+        runBg {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
                     GloryDiagnosticsLog.log("AUTH", "Session verified OK for ${res.info.username}", GloryLogLevel.SUCCESS)
                     GlorySessionPrefs.save(this, res.info)
                     GlorySubscriptionBridge.importAndSyncSubscription(this, res.info)
-                    runOnUiThread {
+                    runUi {
                         isVerifying = false
                         openDashboard()
                     }
@@ -161,7 +189,7 @@ class GloryLoginActivity : ComponentActivity() {
                 is GloryCheckResult.Rejected -> {
                     GloryDiagnosticsLog.log("AUTH", "Session rejected: ${res.reason}", GloryLogLevel.ERROR)
                     GlorySubscriptionBridge.clearAllGloryData(this)
-                    runOnUiThread {
+                    runUi {
                         isVerifying = false
                         errorText = res.reason
                     }
@@ -169,7 +197,7 @@ class GloryLoginActivity : ComponentActivity() {
                 is GloryCheckResult.NetworkError -> {
                     GloryDiagnosticsLog.log("AUTH", "Session check network error: ${res.detail}", GloryLogLevel.WARN)
                     val expiredLocally = saved.expireAt > 0L && System.currentTimeMillis() > saved.expireAt
-                    runOnUiThread {
+                    runUi {
                         isVerifying = false
                         if (expiredLocally) {
                             GlorySubscriptionBridge.clearAllGloryData(this)
@@ -202,27 +230,27 @@ class GloryLoginActivity : ComponentActivity() {
 
         errorText = null
         isVerifying = true
-        executor.execute {
+        runBg {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
                     GloryDiagnosticsLog.log("AUTH", "Login verified OK for ${res.info.username}", GloryLogLevel.SUCCESS)
                     GlorySessionPrefs.save(this, res.info)
                     GlorySubscriptionBridge.importAndSyncSubscription(this, res.info)
-                    runOnUiThread {
+                    runUi {
                         isVerifying = false
                         openDashboard()
                     }
                 }
                 is GloryCheckResult.Rejected -> {
                     GloryDiagnosticsLog.log("AUTH", "Login rejected: ${res.reason}", GloryLogLevel.ERROR)
-                    runOnUiThread {
+                    runUi {
                         isVerifying = false
                         errorText = res.reason
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
                     GloryDiagnosticsLog.log("AUTH", "Login network error: ${res.detail}", GloryLogLevel.ERROR)
-                    runOnUiThread {
+                    runUi {
                         isVerifying = false
                         errorText = if (isPersian) {
                             "خطا در ارتباط با سرور کلادفلر (${res.detail})"

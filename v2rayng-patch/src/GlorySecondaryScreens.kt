@@ -1,9 +1,13 @@
 package com.v2ray.ang.glory
 
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -389,7 +393,7 @@ fun GloryProductionDrawer(
                 onClick = onRequestLogout
             )
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // App Version Card
             Surface(
@@ -779,20 +783,36 @@ fun GloryProductionSplitTunnelScreen(
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) {
-            val pm = context.packageManager
-            val selfPkg = context.packageName
-            pm.getInstalledApplications(0)
-                .filter { it.packageName != selfPkg }
-                .map { info ->
-                    val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                    val label = try {
-                        pm.getApplicationLabel(info).toString()
-                    } catch (_: Exception) {
-                        info.packageName
-                    }
-                    GloryInstalledApp(info.packageName, label, isSys)
+            try {
+                val pm = context.packageManager
+                val selfPkg = context.packageName
+                val raw = try {
+                    pm.getInstalledApplications(0)
+                } catch (_: Throwable) {
+                    emptyList()
                 }
-                .sortedWith(compareBy<GloryInstalledApp>({ it.isSystemApp }, { it.appName.lowercase(Locale.US) }))
+                val launcherApps = try {
+                    val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    pm.queryIntentActivities(mainIntent, 0).mapNotNull { it.activityInfo?.applicationInfo }
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                (raw + launcherApps)
+                    .distinctBy { it.packageName }
+                    .filter { it.packageName != selfPkg }
+                    .map { info ->
+                        val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                        val label = try {
+                            pm.getApplicationLabel(info).toString().ifBlank { info.packageName }
+                        } catch (_: Throwable) {
+                            info.packageName
+                        }
+                        GloryInstalledApp(info.packageName, label, isSys)
+                    }
+                    .sortedWith(compareBy<GloryInstalledApp>({ it.isSystemApp }, { it.appName.lowercase(Locale.US) }))
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
         isLoading = false
     }
@@ -1074,11 +1094,18 @@ private fun ProdAppSplitRow(
 ) {
     val palette = LocalGloryPalette.current
     val context = LocalContext.current
-    val iconBitmap: ImageBitmap? = remember(app.packageName) {
-        try {
-            drawableToBitmap(context.packageManager.getApplicationIcon(app.packageName))
-        } catch (_: Exception) {
-            null
+    var iconBitmap by remember(app.packageName) { mutableStateOf(ProdAppIconCache.get(app.packageName)) }
+
+    LaunchedEffect(app.packageName) {
+        if (iconBitmap == null) {
+            iconBitmap = withContext(Dispatchers.IO) {
+                try {
+                    val d = context.packageManager.getApplicationIcon(app.packageName)
+                    drawableToBitmap(d)?.also { ProdAppIconCache.put(app.packageName, it) }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
         }
     }
 
@@ -1095,9 +1122,10 @@ private fun ProdAppSplitRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (iconBitmap != null) {
+            val currentIcon = iconBitmap
+            if (currentIcon != null) {
                 Image(
-                    bitmap = iconBitmap,
+                    bitmap = currentIcon,
                     contentDescription = app.appName,
                     modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
                 )
@@ -1137,11 +1165,31 @@ private fun ProdAppSplitRow(
     }
 }
 
-private fun drawableToBitmap(drawable: Drawable): ImageBitmap {
-    val size = 96
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    drawable.setBounds(0, 0, size, size)
-    drawable.draw(canvas)
-    return bmp.asImageBitmap()
+private object ProdAppIconCache {
+    private val cache = LruCache<String, ImageBitmap>(120)
+    fun get(pkg: String): ImageBitmap? = synchronized(cache) { cache.get(pkg) }
+    fun put(pkg: String, bmp: ImageBitmap) = synchronized(cache) { cache.put(pkg, bmp) }
+}
+
+private fun drawableToBitmap(drawable: Drawable): ImageBitmap? {
+    return try {
+        if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+            val src = drawable.bitmap
+            val safe = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE) {
+                src.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            } else {
+                src
+            }
+            return safe.asImageBitmap()
+        }
+        val mutated = drawable.constantState?.newDrawable()?.mutate() ?: drawable.mutate()
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        mutated.setBounds(0, 0, size, size)
+        mutated.draw(canvas)
+        bmp.asImageBitmap()
+    } catch (_: Throwable) {
+        null
+    }
 }

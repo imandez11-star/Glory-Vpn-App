@@ -546,7 +546,9 @@ private fun HeroConnectSection(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius = (size.minDimension / 2f) * if (isConnected || isConnecting) pulseScale else 0.94f
+                if (size.minDimension <= 0f) return@Canvas
+                val radius = ((size.minDimension / 2f) * if (isConnected || isConnecting) pulseScale else 0.94f)
+                    .coerceAtLeast(1f)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -559,7 +561,7 @@ private fun HeroConnectSection(
                 )
                 drawCircle(
                     color = accentColor.copy(alpha = if (isConnected || isConnecting) 0.45f else 0.20f),
-                    radius = size.minDimension * 0.42f,
+                    radius = (size.minDimension * 0.42f).coerceAtLeast(1f),
                     style = Stroke(width = 2.dp.toPx())
                 )
             }
