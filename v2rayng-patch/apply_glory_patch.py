@@ -2,13 +2,12 @@
 """
 Glory VPN deterministic patcher for official 2dust/v2rayNG source tree.
 - Injects Glory VPN dark-mode Login Gate, Cloudflare API checker, MMKV auto-import bridge,
-  and Minimalist Dashboard wrapping V2RayServiceManager.
-- Rebrands app_name, applicationId, and copies Glory VPN adaptive/legacy launcher icons.
+  and Minimalist Dashboard wrapping LauncherManager / CoreServiceManager.
+- Rebrands app_name, applicationId, and installs Glory VPN adaptive/legacy launcher icons
+  with collision-free drawable names so AAPT2 never encounters duplicate resources.
 - Moves MAIN/LAUNCHER intent filter to GloryLoginActivity so users cannot bypass subscription verification.
-- Configures ABI splits to output arm64-v8a, armeabi-v7a, and universal APKs cleanly.
 """
 
-import os
 import re
 import shutil
 import sys
@@ -18,18 +17,23 @@ from pathlib import Path
 def patch_manifest(manifest_path: Path) -> None:
     xml = manifest_path.read_text(encoding="utf-8")
 
-    # Remove MAIN/LAUNCHER intent-filter from original MainActivity so GloryLoginActivity is sole launcher
+    # Remove MAIN/LAUNCHER & MAIN/LEANBACK_LAUNCHER intent-filters from original activities
     launcher_pattern = re.compile(
         r"<intent-filter>\s*"
         r"<action\s+android:name=\"android\.intent\.action\.MAIN\"\s*/>\s*"
-        r"<category\s+android:name=\"android\.intent\.category\.LAUNCHER\"\s*/>\s*"
+        r"<category\s+android:name=\"android\.intent\.category\.(?:LAUNCHER|LEANBACK_LAUNCHER)\"\s*/>\s*"
         r"</intent-filter>",
         re.DOTALL,
     )
     xml = launcher_pattern.sub("", xml)
 
     # Remove any previous Glory entries if re-running idempotently
-    xml = re.sub(r"<!-- GLORY_VPN_ACTIVITIES_START -->.*?<!-- GLORY_VPN_ACTIVITIES_END -->", "", xml, flags=re.DOTALL)
+    xml = re.sub(
+        r"<!-- GLORY_VPN_ACTIVITIES_START -->.*?<!-- GLORY_VPN_ACTIVITIES_END -->",
+        "",
+        xml,
+        flags=re.DOTALL,
+    )
 
     glory_activities = """
         <!-- GLORY_VPN_ACTIVITIES_START -->
@@ -37,18 +41,19 @@ def patch_manifest(manifest_path: Path) -> None:
             android:name="com.v2ray.ang.glory.GloryLoginActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.AppCompat.NoActionBar"
+            android:theme="@style/AppThemeDayNight.NoActionBar"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
         <activity
             android:name="com.v2ray.ang.glory.GloryDashboardActivity"
             android:exported="false"
             android:label="@string/app_name"
-            android:theme="@style/Theme.AppCompat.NoActionBar" />
+            android:theme="@style/AppThemeDayNight.NoActionBar" />
         <!-- GLORY_VPN_ACTIVITIES_END -->
     """
 
@@ -57,7 +62,7 @@ def patch_manifest(manifest_path: Path) -> None:
 
     xml = xml.replace("</application>", f"{glory_activities}\n    </application>", 1)
     manifest_path.write_text(xml, encoding="utf-8")
-    print(f"[GloryPatch] Patched AndroidManifest.xml -> GloryLoginActivity set as LAUNCHER")
+    print("[GloryPatch] Patched AndroidManifest.xml -> GloryLoginActivity set as sole LAUNCHER")
 
 
 def patch_strings(res_dir: Path) -> None:
@@ -71,6 +76,13 @@ def patch_strings(res_dir: Path) -> None:
         )
         if updated != content:
             strings_file.write_text(updated, encoding="utf-8")
+
+    shortcuts_xml = res_dir / "xml" / "shortcuts.xml"
+    if shortcuts_xml.exists():
+        sc = shortcuts_xml.read_text(encoding="utf-8")
+        sc = sc.replace('android:targetPackage="com.v2ray.ang"', 'android:targetPackage="com.gloryvpn.client"')
+        shortcuts_xml.write_text(sc, encoding="utf-8")
+
     print("[GloryPatch] Updated app_name to 'Glory VPN' across resource locales")
 
 
@@ -80,27 +92,42 @@ def copy_icons(repo_root: Path, v2ray_res_dir: Path) -> None:
         print("[GloryPatch] Source res dir not found; skipping icon copy")
         return
 
-    # Copy foreground art drawable
     icon_art = src_res / "drawable" / "ic_glory_icon_art.png"
     if icon_art.exists():
         dst_drawable = v2ray_res_dir / "drawable"
         dst_drawable.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(icon_art, dst_drawable / "ic_glory_icon_art.png")
+        shutil.copy2(icon_art, dst_drawable / "glory_icon_art.png")
 
-        for xml_name in ("ic_launcher_foreground.xml", "ic_launcher_background.xml"):
-            src_xml = src_res / "drawable" / xml_name
-            if src_xml.exists():
-                shutil.copy2(src_xml, dst_drawable / xml_name)
+        # Use collision-free drawable names so we don't clash with v2rayNG's values/ic_launcher_background.xml
+        (dst_drawable / "glory_launcher_bg.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+            '    <solid android:color="#060A13" />\n'
+            '</shape>\n',
+            encoding="utf-8",
+        )
+        (dst_drawable / "glory_launcher_fg.xml").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <item android:width="66dp" android:height="66dp" '
+            'android:drawable="@drawable/glory_icon_art" android:gravity="center" />\n'
+            '</layer-list>\n',
+            encoding="utf-8",
+        )
 
-    # Copy adaptive icon XMLs
-    src_anydpi = src_res / "mipmap-anydpi-v26"
-    dst_anydpi = v2ray_res_dir / "mipmap-anydpi-v26"
-    if src_anydpi.exists():
+        dst_anydpi = v2ray_res_dir / "mipmap-anydpi-v26"
         dst_anydpi.mkdir(parents=True, exist_ok=True)
-        for f in src_anydpi.glob("*.xml"):
-            shutil.copy2(f, dst_anydpi / f.name)
+        adaptive_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+            '    <background android:drawable="@drawable/glory_launcher_bg" />\n'
+            '    <foreground android:drawable="@drawable/glory_launcher_fg" />\n'
+            '</adaptive-icon>\n'
+        )
+        (dst_anydpi / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
+        (dst_anydpi / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
 
-    # Copy mipmap PNGs across all densities and remove conflicting webp/png defaults
+    # Replace legacy raster launcher icons across all densities
     for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
         src_mip = src_res / f"mipmap-{density}"
         dst_mip = v2ray_res_dir / f"mipmap-{density}"
@@ -111,7 +138,7 @@ def copy_icons(repo_root: Path, v2ray_res_dir: Path) -> None:
             for png in src_mip.glob("ic_launcher*.png"):
                 shutil.copy2(png, dst_mip / png.name)
 
-    print("[GloryPatch] Copied Glory VPN launcher icons into v2rayNG resources")
+    print("[GloryPatch] Installed Glory VPN adaptive & legacy launcher icons cleanly")
 
 
 def patch_gradle(app_dir: Path) -> None:
@@ -123,32 +150,26 @@ def patch_gradle(app_dir: Path) -> None:
 
     text = target.read_text(encoding="utf-8")
 
-    # Rebrand applicationId cleanly while preserving namespace (com.v2ray.ang)
+    # Rebrand applicationId cleanly while preserving namespace (com.v2ray.ang) and v2rayNG's existing ABI splits
     text = re.sub(
-        r'applicationId\s*=?\s*"com\.v2ray\.ang"',
-        'applicationId = "com.gloryvpn.client"' if target.suffix == ".kts" else 'applicationId "com.gloryvpn.client"',
+        r'applicationId\s*=\s*"com\.v2ray\.ang"',
+        'applicationId = "com.gloryvpn.client"',
+        text,
+    )
+    text = re.sub(
+        r'applicationId\s+"com\.v2ray\.ang"',
+        'applicationId "com.gloryvpn.client"',
         text,
     )
 
-    # Ensure splits.abi builds arm64-v8a, armeabi-v7a, and universal APKs
-    if "splits" in text and "abi" in text:
-        text = re.sub(
-            r'include\([^)]*\)',
-            'include("arm64-v8a", "armeabi-v7a")',
-            text,
-            count=1,
-        )
-        text = re.sub(r'isUniversalApk\s*=\s*false', 'isUniversalApk = true', text)
-        text = re.sub(r'universalApk\s+false', 'universalApk true', text)
-
     target.write_text(text, encoding="utf-8")
-    print(f"[GloryPatch] Patched {target.name} (applicationId=com.gloryvpn.client, ABI splits enabled)")
+    print(f"[GloryPatch] Patched {target.name} (applicationId=com.gloryvpn.client; preserved native ABI splits)")
 
 
 def copy_glory_sources(repo_root: Path, v2ray_app_dir: Path) -> None:
-    kotlin_root = v2ray_app_dir / "src" / "main" / "kotlin"
-    if not kotlin_root.exists():
-        kotlin_root = v2ray_app_dir / "src" / "main" / "java"
+    kotlin_root = v2ray_app_dir / "src" / "main" / "java"
+    if not (kotlin_root / "com" / "v2ray" / "ang").exists():
+        kotlin_root = v2ray_app_dir / "src" / "main" / "kotlin"
 
     dst_pkg = kotlin_root / "com" / "v2ray" / "ang" / "glory"
     dst_pkg.mkdir(parents=True, exist_ok=True)

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       v2rayng_ref:
-        description: "2dust/v2rayNG branch or release tag (e.g., master or 1.9.34)"
+        description: "2dust/v2rayNG branch or release tag (default: master)"
         required: false
         default: "master"
       release_version:
@@ -27,38 +27,12 @@ jobs:
       - name: Checkout Glory VPN Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Configure Pre-installed Android SDK & cmdline-tools
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
-
-          SDKMGR=$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -type f -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -z "$SDKMGR" ]; then
-            echo "::error::sdkmanager not found under ${SDK_ROOT}/cmdline-tools"
-            exit 1
-          fi
-          SDKMGR_DIR=$(dirname "$SDKMGR")
-          echo "${SDKMGR_DIR}" >> "$GITHUB_PATH"
-          echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
-          echo "Using sdkmanager: ${SDKMGR}"
-
-          set +o pipefail
-          yes | "$SDKMGR" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
-          set -o pipefail
-
-      - name: Clone official 2dust/v2rayNG WITH submodules (hev-socks5-tunnel)
+      - name: Clone official 2dust/v2rayNG WITH submodules (hev-socks5-tunnel + AndroidLibXrayLite)
         env:
           V2RAYNG_REF: ${{ github.event.inputs.v2rayng_ref || 'master' }}
         run: |
           echo "Cloning 2dust/v2rayNG ref=${V2RAYNG_REF} with --recurse-submodules..."
-          git clone --recurse-submodules --depth=1 --branch "${V2RAYNG_REF}" \
+          git clone --recurse-submodules --branch "${V2RAYNG_REF}" \
             https://github.com/2dust/v2rayNG.git v2rayng_src
           cd v2rayng_src
           git submodule update --init --recursive
@@ -70,32 +44,60 @@ jobs:
           fi
           echo "Verified hev-socks5-tunnel native submodule sources are present."
 
-      - name: Install required Android NDK for libhev-socks5-tunnel.so
+      - name: Setup Android SDK (matching 2dust/v2rayNG CI)
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: false
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+
+      - name: Install required Android NDK (matching 2dust/v2rayNG build.gradle.kts)
         run: |
           GRADLE_FILE="v2rayng_src/V2rayNG/app/build.gradle.kts"
-          [ -f "$GRADLE_FILE" ] || GRADLE_FILE="v2rayng_src/V2rayNG/app/build.gradle"
-          NDK_VER=$(grep -oE 'ndkVersion\s*=?\s*"[^"]+"' "$GRADLE_FILE" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
+          NDK_VER=$(grep -oE 'getOrElse\("[^"]+"\)' "$GRADLE_FILE" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
           if [ -z "$NDK_VER" ]; then
-            EXISTING_NDK=$(ls -1 "${ANDROID_HOME}/ndk" 2>/dev/null | sort -V | tail -n 1 || true)
-            NDK_VER="${EXISTING_NDK:-27.2.12479018}"
+            NDK_VER=$(grep -oE 'ndkVersion\s*=?\s*"[^"]+"' "$GRADLE_FILE" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
           fi
+          NDK_VER="${NDK_VER:-30.0.16248370}"
+          echo "Installing Android NDK ${NDK_VER}..."
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --channel=0 \
+            --install "ndk;${NDK_VER}"
           echo "NDK_VERSION=${NDK_VER}" >> "$GITHUB_ENV"
-          echo "Ensuring Android NDK ${NDK_VER} and build-tools are installed..."
-          if [ ! -d "${ANDROID_HOME}/ndk/${NDK_VER}" ]; then
-            sdkmanager --sdk_root="${ANDROID_HOME}" "ndk;${NDK_VER}"
-          else
-            echo "NDK ${NDK_VER} already installed."
-          fi
-          sdkmanager --sdk_root="${ANDROID_HOME}" "build-tools;35.0.0"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VER}" >> "$GITHUB_ENV"
 
-      - name: Download libv2ray.aar from 2dust/AndroidLibXrayLite
+      - name: Compile libhev-socks5-tunnel.so with Android NDK (compile-hevtun.sh)
+        run: |
+          cd v2rayng_src
+          if [ -f "compile-hevtun.sh" ]; then
+            echo "Building libhev-socks5-tunnel.so using official compile-hevtun.sh..."
+            bash compile-hevtun.sh
+            mkdir -p V2rayNG/app/libs
+            cp -r libs/* V2rayNG/app/libs/
+            ls -la V2rayNG/app/libs/arm64-v8a/
+          else
+            echo "compile-hevtun.sh not found; Gradle NDK build will compile native libs."
+          fi
+
+      - name: Download matching libv2ray.aar from 2dust/AndroidLibXrayLite
         run: |
           mkdir -p v2rayng_src/V2rayNG/app/libs
-          AAR_URL=$(curl -fsSL https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest \
-            | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); urls = [a["browser_download_url"] for a in assets if a["name"].endswith(".aar")]; print(urls[0] if urls else "")')
-          if [ -z "$AAR_URL" ]; then
-            AAR_URL="https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
+          XRAY_TAG=""
+          if [ -d "v2rayng_src/AndroidLibXrayLite" ]; then
+            XRAY_TAG=$(git -C v2rayng_src/AndroidLibXrayLite describe --tags --exact-match 2>/dev/null || true)
           fi
+
+          if [ -n "$XRAY_TAG" ]; then
+            AAR_URL="https://github.com/2dust/AndroidLibXrayLite/releases/download/${XRAY_TAG}/libv2ray.aar"
+            echo "Matched AndroidLibXrayLite submodule tag: ${XRAY_TAG}"
+          else
+            AAR_URL=$(curl -fsSL https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest \
+              | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); urls = [a["browser_download_url"] for a in assets if a["name"].endswith(".aar")]; print(urls[0] if urls else "")')
+            if [ -z "$AAR_URL" ]; then
+              AAR_URL="https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
+            fi
+          fi
+
           echo "Downloading libv2ray.aar from ${AAR_URL}..."
           curl -fL --retry 3 -o v2rayng_src/V2rayNG/app/libs/libv2ray.aar "$AAR_URL"
           ls -lh v2rayng_src/V2rayNG/app/libs/libv2ray.aar
@@ -111,18 +113,24 @@ jobs:
             https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
           ls -lh "${ASSETS_DIR}/geoip.dat" "${ASSETS_DIR}/geosite.dat"
 
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - name: Apply Glory VPN Patch (Dark Login Gate, Cloudflare API, Minimal UI, Branding)
         run: |
           python3 v2rayng-patch/apply_glory_patch.py "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/v2rayng_src"
 
-      - name: Compile Release APKs with NDK (libhev-socks5-tunnel.so + Xray Core)
+      - name: Compile Release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: v2rayng_src/V2rayNG
         run: |
-          chmod +x gradlew
-          TASKS=$(./gradlew :app:tasks --all --quiet || true)
-          if echo "$TASKS" | grep -q "assembleFdroidRelease"; then
-            echo "Running :app:assembleFdroidRelease with NDK=${NDK_VERSION}..."
-            ./gradlew :app:assembleFdroidRelease -PNDK_VERSION="${NDK_VERSION}" --no-daemon --stacktrace
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          chmod 755 gradlew
+          if ./gradlew :app:tasks --all --quiet | grep -q "assemblePlaystoreRelease"; then
+            echo "Running :app:assemblePlaystoreRelease with NDK=${NDK_VERSION}..."
+            ./gradlew :app:assemblePlaystoreRelease -PNDK_VERSION="${NDK_VERSION}" --no-daemon --stacktrace
           else
             echo "Running :app:assembleRelease with NDK=${NDK_VERSION}..."
             ./gradlew :app:assembleRelease -PNDK_VERSION="${NDK_VERSION}" --no-daemon --stacktrace
@@ -214,20 +222,6 @@ jobs:
           sign_variant "armeabi-v7a" "armeabi-v7a"
           sign_variant "universal" "universal"
 
-          # If Gradle produced a single non-split release APK, package it as universal
-          if [ -z "$(ls -A release_apks/*.apk 2>/dev/null)" ]; then
-            FALLBACK_APK=$(find v2rayng_src/V2rayNG/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
-            "$ZIPALIGN" -f -p 4 "$FALLBACK_APK" "release_apks/aligned-universal.apk"
-            "$APKSIGNER" sign \
-              --ks "$KEYSTORE_PATH" \
-              --ks-key-alias "$K_ALIAS" \
-              --ks-pass "pass:${KS_PASS}" \
-              --key-pass "pass:${K_PASS}" \
-              --out "release_apks/GloryVPN-${TAG_VER}-universal.apk" \
-              "release_apks/aligned-universal.apk"
-            rm -f "release_apks/aligned-universal.apk" "release_apks/GloryVPN-${TAG_VER}-universal.apk.idsig"
-          fi
-
           (cd release_apks && sha256sum *.apk > SHA256SUMS.txt)
           ls -lh release_apks/
           rm -f "$KEYSTORE_PATH"
@@ -243,7 +237,7 @@ jobs:
           body: |
             ## ⚡ Glory VPN (${{ env.RELEASE_TAG }})
 
-            Built automatically from official `2dust/v2rayNG` with `--recurse-submodules` (`libhev-socks5-tunnel.so` compiled via Android NDK), latest `libv2ray.aar` (`AndroidLibXrayLite`), and updated `geoip.dat` + `geosite.dat`.
+            Built automatically from official `2dust/v2rayNG` with `--recurse-submodules`, `libhev-socks5-tunnel.so` compiled via Android NDK (`compile-hevtun.sh`), exact-matched `libv2ray.aar` (`AndroidLibXrayLite`), and latest `geoip.dat` + `geosite.dat`.
 
             ### Included Signed APKs
             - **arm64-v8a** — Modern 64-bit Android devices (recommended)
