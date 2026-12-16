@@ -54,10 +54,7 @@ jobs:
       - name: Install required Android NDK (matching 2dust/v2rayNG build.gradle.kts)
         run: |
           GRADLE_FILE="v2rayng_src/V2rayNG/app/build.gradle.kts"
-          NDK_VER=$(grep -oE 'getOrElse\("[^"]+"\)' "$GRADLE_FILE" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
-          if [ -z "$NDK_VER" ]; then
-            NDK_VER=$(grep -oE 'ndkVersion\s*=?\s*"[^"]+"' "$GRADLE_FILE" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
-          fi
+          NDK_VER=$(grep -E 'ndkVersion' "$GRADLE_FILE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
           NDK_VER="${NDK_VER:-30.0.16248370}"
           echo "Installing Android NDK ${NDK_VER}..."
           echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -128,7 +125,7 @@ jobs:
         run: |
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod 755 gradlew
-          if ./gradlew :app:tasks --all --quiet | grep -q "assemblePlaystoreRelease"; then
+          if grep -q 'create("playstore")' app/build.gradle.kts 2>/dev/null; then
             echo "Running :app:assemblePlaystoreRelease with NDK=${NDK_VERSION}..."
             ./gradlew :app:assemblePlaystoreRelease -PNDK_VERSION="${NDK_VERSION}" --no-daemon --stacktrace
           else
