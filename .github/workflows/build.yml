@@ -100,7 +100,7 @@ jobs:
           ls -lh v2rayng_src/V2rayNG/app/libs/libv2ray.aar
           test -s v2rayng_src/V2rayNG/app/libs/libv2ray.aar
 
-      - name: Download geoip.dat and geosite.dat
+      - name: Download geoip.dat, geosite.dat, and geoip-only-cn-private.dat
         run: |
           ASSETS_DIR="v2rayng_src/V2rayNG/app/src/main/assets"
           mkdir -p "$ASSETS_DIR"
@@ -108,7 +108,9 @@ jobs:
             https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
           curl -fL --retry 3 -o "${ASSETS_DIR}/geosite.dat" \
             https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-          ls -lh "${ASSETS_DIR}/geoip.dat" "${ASSETS_DIR}/geosite.dat"
+          curl -fL --retry 3 -o "${ASSETS_DIR}/geoip-only-cn-private.dat" \
+            https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip-only-cn-private.dat
+          ls -lh "${ASSETS_DIR}/geoip.dat" "${ASSETS_DIR}/geosite.dat" "${ASSETS_DIR}/geoip-only-cn-private.dat"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -243,8 +245,9 @@ jobs:
 
             ### Key Features
             - Mandatory dark-mode subscriber login gate verified live against Cloudflare Workers (`/api/app/check/{token}`)
-            - Dedicated Glory VPN panel link parsing (`/sub/{token}` & `/info/{token}`) with automatic MMKV subscription import & update
-            - Minimalist RTL Persian / LTR English dashboard with Connect Orb, Subscription Status Card, and real TCP ping testing
+            - Full v2rayNG protocol support (VLESS/Reality/XHTTP/WS/gRPC, VMess, Trojan, Shadowsocks, WireGuard, Hysteria2, Socks, HTTP, Masque)
+            - Official `:daemon` Broadcast IPC with automatic `geoip.dat` / `geosite.dat` extraction and real Xray tunnel delay test
+            - Built-in **Live Connection Logs & Diagnostics** viewer (`لاگ` / `Logs`) with Copy Logs, native Xray Logcat, and Core Settings
           files: |
             release_apks/*.apk
             release_apks/SHA256SUMS.txt

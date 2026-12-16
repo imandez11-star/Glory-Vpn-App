@@ -52,6 +52,7 @@ def patch_manifest(manifest_path: Path) -> None:
         <activity
             android:name="com.v2ray.ang.glory.GloryDashboardActivity"
             android:exported="false"
+            android:launchMode="singleTask"
             android:label="@string/app_name"
             android:theme="@style/AppThemeDayNight.NoActionBar" />
         <!-- GLORY_VPN_ACTIVITIES_END -->
@@ -180,6 +181,25 @@ def copy_glory_sources(repo_root: Path, v2ray_app_dir: Path) -> None:
         print(f"[GloryPatch] Injected {kt_file.name} -> {dst_pkg}")
 
 
+def patch_notification_target(v2ray_app_dir: Path) -> None:
+    nm_path = (
+        v2ray_app_dir / "src" / "main" / "java" / "com" / "v2ray" / "ang" / "handler" / "NotificationManager.kt"
+    )
+    if not nm_path.exists():
+        print("[GloryPatch] NotificationManager.kt not found; skipping notification target patch")
+        return
+
+    src = nm_path.read_text(encoding="utf-8")
+    target = "Intent(service, MainActivity::class.java)"
+    replacement = "Intent(service, com.v2ray.ang.glory.GloryDashboardActivity::class.java)"
+    if target in src:
+        src = src.replace(target, replacement)
+        nm_path.write_text(src, encoding="utf-8")
+        print("[GloryPatch] Patched NotificationManager.kt -> VPN notification opens GloryDashboardActivity")
+    else:
+        print("[GloryPatch] NotificationManager.kt already patched or pattern unchanged")
+
+
 def main() -> None:
     if len(sys.argv) < 3:
         print("Usage: apply_glory_patch.py <repo_root> <v2rayng_root>")
@@ -197,6 +217,7 @@ def main() -> None:
     copy_icons(repo_root, v2ray_app_dir / "src" / "main" / "res")
     patch_strings(v2ray_app_dir / "src" / "main" / "res")
     patch_manifest(v2ray_app_dir / "src" / "main" / "AndroidManifest.xml")
+    patch_notification_target(v2ray_app_dir)
     patch_gradle(v2ray_app_dir)
     print("[GloryPatch] Glory VPN patch applied successfully!")
 

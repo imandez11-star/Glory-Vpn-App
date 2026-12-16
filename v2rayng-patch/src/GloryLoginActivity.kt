@@ -64,8 +64,12 @@ class GloryLoginActivity : AppCompatActivity() {
         buildDarkUi()
         applyLocalizedTexts()
 
+        // Pre-extract geoip.dat / geosite.dat from APK assets early so Xray is ready immediately
+        executor.execute { GlorySubscriptionBridge.ensureAssetsInitialized(this) }
+
         val reasonFromRedirect = intent.getStringExtra(EXTRA_LOGOUT_REASON)
         if (!reasonFromRedirect.isNullOrBlank()) {
+            GloryDiagnosticsLog.log("AUTH", "Redirected to login: $reasonFromRedirect")
             showError(reasonFromRedirect)
         } else {
             val saved = GlorySessionPrefs.load(this)
@@ -313,6 +317,7 @@ class GloryLoginActivity : AppCompatActivity() {
         executor.execute {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
+                    GloryDiagnosticsLog.log("AUTH", "Session verified OK for ${res.info.username}")
                     GlorySessionPrefs.save(this, res.info)
                     GlorySubscriptionBridge.importAndSyncSubscription(this, res.info)
                     runOnUiThread {
@@ -321,6 +326,7 @@ class GloryLoginActivity : AppCompatActivity() {
                     }
                 }
                 is GloryCheckResult.Rejected -> {
+                    GloryDiagnosticsLog.log("AUTH", "Session rejected: ${res.reason}")
                     GlorySubscriptionBridge.clearAllGloryData(this)
                     runOnUiThread {
                         setLoading(false)
@@ -328,6 +334,7 @@ class GloryLoginActivity : AppCompatActivity() {
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
+                    GloryDiagnosticsLog.log("AUTH", "Session check network error: ${res.detail}")
                     val expiredLocally = saved.expireAt > 0L && System.currentTimeMillis() > saved.expireAt
                     runOnUiThread {
                         setLoading(false)
@@ -366,6 +373,7 @@ class GloryLoginActivity : AppCompatActivity() {
         executor.execute {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
+                    GloryDiagnosticsLog.log("AUTH", "Login verified OK for ${res.info.username}")
                     GlorySessionPrefs.save(this, res.info)
                     GlorySubscriptionBridge.importAndSyncSubscription(this, res.info)
                     runOnUiThread {
@@ -374,12 +382,14 @@ class GloryLoginActivity : AppCompatActivity() {
                     }
                 }
                 is GloryCheckResult.Rejected -> {
+                    GloryDiagnosticsLog.log("AUTH", "Login rejected: ${res.reason}")
                     runOnUiThread {
                         setLoading(false)
                         showError(res.reason)
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
+                    GloryDiagnosticsLog.log("AUTH", "Login network error: ${res.detail}")
                     runOnUiThread {
                         setLoading(false)
                         val msg = if (isFa) {

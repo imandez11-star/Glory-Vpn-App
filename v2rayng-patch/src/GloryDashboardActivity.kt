@@ -1,11 +1,19 @@
 package com.v2ray.ang.glory
 
+import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,12 +29,20 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.v2ray.ang.AppConfig
+import com.v2ray.ang.dto.ConnectionTestResult
+import com.v2ray.ang.ui.mobile.LogcatActivity
+import com.v2ray.ang.ui.mobile.SettingsActivity
+import com.v2ray.ang.util.Utils
 import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
  * Minimalist Glory VPN Dashboard wrapping 2dust/v2rayNG's native Xray + libhev-socks5-tunnel.so engine.
- * Shows the central Connect button, Subscription Status Card, and selectable Server List with TCP Ping.
+ * Uses official BROADCAST_ACTION_ACTIVITY IPC with the :daemon process (never calls CoreServiceManager
+ * from the UI process!), initializes geoip/geosite assets, supports all v2rayNG protocols, displays
+ * real Xray tunnel delay, and includes a built-in Live Logs & Diagnostics viewer.
  */
 class GloryDashboardActivity : AppCompatActivity() {
 
@@ -38,6 +54,7 @@ class GloryDashboardActivity : AppCompatActivity() {
     private val emeraldAccent = Color.parseColor("#10B981")
     private val amberAccent = Color.parseColor("#F59E0B")
     private val crimsonAccent = Color.parseColor("#F43F5E")
+    private val crimsonBg = Color.parseColor("#38101C")
     private val textPrimary = Color.parseColor("#F8FAFC")
     private val textMuted = Color.parseColor("#94A3B8")
 
@@ -47,10 +64,13 @@ class GloryDashboardActivity : AppCompatActivity() {
     private lateinit var rootScroll: ScrollView
     private lateinit var brandTitleTv: TextView
     private lateinit var langBtn: Button
+    private lateinit var logsBtn: Button
     private lateinit var refreshBtn: Button
     private lateinit var logoutBtn: Button
+    private lateinit var errorBannerTv: TextView
     private lateinit var powerBtn: Button
     private lateinit var statusTv: TextView
+    private lateinit var timerDelayTv: TextView
     private lateinit var activeServerTv: TextView
     private lateinit var userTitleTv: TextView
     private lateinit var daysValueTv: TextView
@@ -61,30 +81,154 @@ class GloryDashboardActivity : AppCompatActivity() {
 
     private var servers: MutableList<GloryV2rayNode> = mutableListOf()
     private var isConnected = false
+    private var isConnecting = false
+    private var isRestarting = false
+    private var connectedSinceMs = 0L
+    private var realTunnelDelayText: String? = null
+    private var lastCoreError: String? = null
+    private var receiverRegistered = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        GloryDiagnosticsLog.log("PERM", "POST_NOTIFICATIONS granted=$granted")
+    }
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
+            GloryDiagnosticsLog.log("PERM", "VpnService permission granted")
             startTunnelNow()
         } else {
+            isConnecting = false
+            updateConnectionUi()
             val isFa = GlorySessionPrefs.isPersian(this)
-            Toast.makeText(
-                this,
-                if (isFa) "مجوز VPN تایید نشد" else "VPN permission denied",
-                Toast.LENGTH_SHORT
-            ).show()
+            val msg = if (isFa) "مجوز VPN توسط سیستم تایید نشد." else "Android VPN permission denied."
+            GloryDiagnosticsLog.log("PERM", msg)
+            showCoreError(msg)
         }
     }
 
-    private val statusPoller = object : Runnable {
-        override fun run() {
-            val running = GlorySubscriptionBridge.isV2RayRunning()
-            if (running != isConnected) {
-                isConnected = running
-                updateConnectionUi()
+    /**
+     * Official v2rayNG IPC BroadcastReceiver listening to :bg daemon state updates.
+     */
+    private val daemonReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val safeIntent = intent ?: return
+            val key = safeIntent.getIntExtra("key", 0)
+            when (key) {
+                AppConfig.MSG_STATE_RUNNING -> {
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_RUNNING")
+                    mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                    isConnecting = false
+                    isRestarting = false
+                    isConnected = true
+                    if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
+                    clearCoreError()
+                    updateConnectionUi()
+                }
+
+                AppConfig.MSG_STATE_NOT_RUNNING -> {
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_NOT_RUNNING")
+                    if (!isRestarting) {
+                        isConnecting = false
+                        isConnected = false
+                        connectedSinceMs = 0L
+                        realTunnelDelayText = null
+                        updateConnectionUi()
+                    }
+                }
+
+                AppConfig.MSG_STATE_START_SUCCESS -> {
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_START_SUCCESS (Xray core + TUN active)")
+                    mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                    isConnecting = false
+                    isRestarting = false
+                    isConnected = true
+                    connectedSinceMs = System.currentTimeMillis()
+                    realTunnelDelayText = null
+                    clearCoreError()
+                    updateConnectionUi()
+                    // Automatically verify real end-to-end tunnel connectivity after 1s
+                    mainHandler.postDelayed({
+                        if (isConnected) {
+                            GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
+                        }
+                    }, 1000L)
+                }
+
+                AppConfig.MSG_STATE_START_FAILURE -> {
+                    val reason = safeIntent.getStringExtra("content").orEmpty()
+                        .ifBlank { "Core failed to start (check Logs for details)" }
+                    GloryDiagnosticsLog.log("ERROR", "MSG_STATE_START_FAILURE: $reason")
+                    mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                    isConnecting = false
+                    isRestarting = false
+                    isConnected = false
+                    connectedSinceMs = 0L
+                    realTunnelDelayText = null
+                    showCoreError(reason)
+                    updateConnectionUi()
+                }
+
+                AppConfig.MSG_STATE_STOP_SUCCESS -> {
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_STOP_SUCCESS (restarting=$isRestarting)")
+                    isConnected = false
+                    connectedSinceMs = 0L
+                    realTunnelDelayText = null
+                    if (!isRestarting) {
+                        mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                        isConnecting = false
+                    }
+                    updateConnectionUi()
+                }
+
+                AppConfig.MSG_MEASURE_DELAY_RESULT -> {
+                    @Suppress("DEPRECATION")
+                    val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        safeIntent.getSerializableExtra("content", ConnectionTestResult::class.java)
+                    } else {
+                        safeIntent.getSerializableExtra("content") as? ConnectionTestResult
+                    }
+                    if (result != null) {
+                        if (result.delayMillis > 0) {
+                            val extra = listOfNotNull(result.country?.takeIf { it.isNotBlank() }).joinToString(" ")
+                            realTunnelDelayText = if (extra.isNotBlank()) "${result.delayMillis} ms ($extra)" else "${result.delayMillis} ms"
+                            GloryDiagnosticsLog.log("TEST", "Real tunnel delay OK: $realTunnelDelayText")
+                        } else {
+                            val err = result.errorMessage.ifBlank { "No response" }
+                            realTunnelDelayText = "ERR: $err"
+                            GloryDiagnosticsLog.log("TEST", "Real tunnel delay failed: $err")
+                        }
+                        updateConnectionUi()
+                    }
+                }
             }
-            mainHandler.postDelayed(this, 1200L)
+        }
+    }
+
+    private val timerTicker = object : Runnable {
+        override fun run() {
+            if (isConnected && connectedSinceMs > 0L) {
+                updateTimerLine()
+            }
+            mainHandler.postDelayed(this, 1000L)
+        }
+    }
+
+    private val connectTimeoutWatchdog = Runnable {
+        if (isConnecting && !isConnected) {
+            isConnecting = false
+            val isFa = GlorySessionPrefs.isPersian(this)
+            val msg = if (isFa) {
+                "پاسخی از هسته Xray دریافت نشد. دکمه «لاگ» را بزنید تا علت دقیق را ببینید."
+            } else {
+                "No start confirmation from Xray core. Tap Logs to inspect details."
+            }
+            GloryDiagnosticsLog.log("WARN", "Connect watchdog timed out after 10s")
+            showCoreError(msg)
+            updateConnectionUi()
         }
     }
 
@@ -99,16 +243,72 @@ class GloryDashboardActivity : AppCompatActivity() {
             return
         }
 
+        // Ensure geoip.dat & geosite.dat are copied out of APK assets in background immediately
+        executor.execute { GlorySubscriptionBridge.ensureAssetsInitialized(this) }
+
+        // Request POST_NOTIFICATIONS on Android 13+ identically to official v2rayNG MainActivity
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
         buildUi()
+        registerDaemonReceiver()
         reloadFromV2rayStore()
         applyTexts(sub)
-        mainHandler.post(statusPoller)
+        mainHandler.post(timerTicker)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        GlorySubscriptionBridge.registerUiClient(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        GlorySubscriptionBridge.registerUiClient(this)
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(statusPoller)
+        mainHandler.removeCallbacks(timerTicker)
+        mainHandler.removeCallbacks(connectTimeoutWatchdog)
+        unregisterDaemonReceiver()
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun registerDaemonReceiver() {
+        if (receiverRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                applicationContext,
+                daemonReceiver,
+                IntentFilter(AppConfig.BROADCAST_ACTION_ACTIVITY),
+                Utils.receiverFlags()
+            )
+            receiverRegistered = true
+            GlorySubscriptionBridge.registerUiClient(this)
+            GloryDiagnosticsLog.log("IPC", "Registered BROADCAST_ACTION_ACTIVITY receiver")
+        } catch (e: Exception) {
+            GloryDiagnosticsLog.log("IPC", "Failed to register daemon receiver: ${e.message}")
+        }
+    }
+
+    private fun unregisterDaemonReceiver() {
+        if (!receiverRegistered) return
+        try {
+            GlorySubscriptionBridge.unregisterUiClient(this)
+        } catch (_: Exception) {
+        }
+        try {
+            applicationContext.unregisterReceiver(daemonReceiver)
+        } catch (_: Exception) {
+        }
+        receiverRegistered = false
     }
 
     private fun buildUi() {
@@ -119,7 +319,7 @@ class GloryDashboardActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(32), dp(20), dp(32))
+            setPadding(dp(18), dp(32), dp(18), dp(32))
         }
 
         // Top bar
@@ -134,7 +334,7 @@ class GloryDashboardActivity : AppCompatActivity() {
 
         brandTitleTv = TextView(this).apply {
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -143,6 +343,9 @@ class GloryDashboardActivity : AppCompatActivity() {
             GlorySessionPrefs.toggleLanguage(this)
             GlorySessionPrefs.load(this)?.let { applyTexts(it) }
             renderServerList()
+        }
+        logsBtn = smallActionBtn(amberAccent, cardSurface, borderColor) {
+            openDiagnosticsDialog()
         }
         refreshBtn = smallActionBtn(cyanAccent, cardSurface, borderColor) {
             refreshFromCloudflare()
@@ -153,12 +356,29 @@ class GloryDashboardActivity : AppCompatActivity() {
 
         topBar.addView(brandTitleTv)
         topBar.addView(langBtn)
-        topBar.addView(hSpacer(dp(6)))
+        topBar.addView(hSpacer(dp(5)))
+        topBar.addView(logsBtn)
+        topBar.addView(hSpacer(dp(5)))
         topBar.addView(refreshBtn)
-        topBar.addView(hSpacer(dp(6)))
+        topBar.addView(hSpacer(dp(5)))
         topBar.addView(logoutBtn)
         root.addView(topBar)
-        root.addView(vSpacer(dp(26)))
+        root.addView(vSpacer(dp(14)))
+
+        // Core Error Banner (tappable to open full logs)
+        errorBannerTv = TextView(this).apply {
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedDrawable(crimsonBg, crimsonAccent, dp(14))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+            setOnClickListener { openDiagnosticsDialog() }
+        }
+        root.addView(errorBannerTv)
 
         // Central Connect Orb
         val orbContainer = LinearLayout(this).apply {
@@ -188,18 +408,38 @@ class GloryDashboardActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         orbContainer.addView(statusTv)
+        orbContainer.addView(vSpacer(dp(4)))
+
+        timerDelayTv = TextView(this).apply {
+            setTextColor(textMuted)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener {
+                if (isConnected) {
+                    GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
+                    Toast.makeText(
+                        this@GloryDashboardActivity,
+                        if (GlorySessionPrefs.isPersian(this@GloryDashboardActivity)) "در حال تست تاخیر واقعی..." else "Testing real delay...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+        orbContainer.addView(timerDelayTv)
         orbContainer.addView(vSpacer(dp(6)))
 
         activeServerTv = TextView(this).apply {
-            setTextColor(textMuted)
+            setTextColor(textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
             background = roundedDrawable(cardSurface, borderColor, dp(50))
         }
         orbContainer.addView(activeServerTv)
         root.addView(orbContainer)
-        root.addView(vSpacer(dp(24)))
+        root.addView(vSpacer(dp(22)))
 
         // Subscription Status Card
         val subCard = LinearLayout(this).apply {
@@ -235,7 +475,7 @@ class GloryDashboardActivity : AppCompatActivity() {
         statsRow.addView(quotaValueTv)
         subCard.addView(statsRow)
         root.addView(subCard)
-        root.addView(vSpacer(dp(22)))
+        root.addView(vSpacer(dp(20)))
 
         // Server List Header
         val listHeader = LinearLayout(this).apply {
@@ -279,8 +519,9 @@ class GloryDashboardActivity : AppCompatActivity() {
         val isFa = GlorySessionPrefs.isPersian(this)
         rootScroll.layoutDirection = if (isFa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         brandTitleTv.text = "⚡ ${sub.brandName.ifBlank { "GLORY VPN" }}"
-        langBtn.text = if (isFa) "EN" else "فارسی"
-        refreshBtn.text = if (isFa) "بروزرسانی" else "Sync"
+        langBtn.text = if (isFa) "EN" else "FA"
+        logsBtn.text = if (isFa) "لاگ" else "Logs"
+        refreshBtn.text = if (isFa) "آپدیت" else "Sync"
         logoutBtn.text = if (isFa) "خروج" else "Exit"
         userTitleTv.text = if (isFa) "مشترک: ${sub.username}" else "Subscriber: ${sub.username}"
 
@@ -302,23 +543,66 @@ class GloryDashboardActivity : AppCompatActivity() {
 
     private fun updateConnectionUi() {
         val isFa = GlorySessionPrefs.isPersian(this)
-        val accent = if (isConnected) emeraldAccent else cyanAccent
+        val accent = when {
+            isConnected -> emeraldAccent
+            isConnecting -> amberAccent
+            else -> cyanAccent
+        }
         powerBtn.setTextColor(accent)
         powerBtn.background = circleDrawable(
-            if (isConnected) Color.parseColor("#093026") else Color.parseColor("#0B1220"),
+            when {
+                isConnected -> Color.parseColor("#093026")
+                isConnecting -> Color.parseColor("#36260A")
+                else -> Color.parseColor("#0B1220")
+            },
             accent,
             dp(3)
         )
-        statusTv.setTextColor(if (isConnected) emeraldAccent else textPrimary)
-        statusTv.text = if (isConnected) {
-            if (isFa) "متصل و ایمن" else "Connected & Protected"
-        } else {
-            if (isFa) "آماده اتصال" else "Ready to Connect"
+        statusTv.setTextColor(if (isConnected) emeraldAccent else if (isConnecting) amberAccent else textPrimary)
+        statusTv.text = when {
+            isConnected -> if (isFa) "متصل و ایمن" else "Connected & Protected"
+            isConnecting -> if (isFa) "در حال اتصال به هسته Xray..." else "Connecting Xray core..."
+            else -> if (isFa) "آماده اتصال" else "Ready to Connect"
         }
+
+        updateTimerLine()
 
         val selectedGuid = GlorySubscriptionBridge.getSelectedServerGuid()
         val selected = servers.firstOrNull { it.guid == selectedGuid } ?: servers.firstOrNull()
         activeServerTv.text = selected?.remark ?: if (isFa) "سروری انتخاب نشده" else "No server selected"
+    }
+
+    private fun updateTimerLine() {
+        val isFa = GlorySessionPrefs.isPersian(this)
+        if (isConnected && connectedSinceMs > 0L) {
+            val secs = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+            val h = secs / 3600
+            val m = (secs % 3600) / 60
+            val s = secs % 60
+            val clock = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+            val delayPart = realTunnelDelayText?.let { "  •  $it" } ?: if (isFa) "  •  لمس برای تست واقعی" else "  •  Tap to test"
+            timerDelayTv.text = "$clock$delayPart"
+            timerDelayTv.setTextColor(emeraldAccent)
+        } else if (isConnecting) {
+            timerDelayTv.text = if (isFa) "لطفاً صبر کنید..." else "Please wait..."
+            timerDelayTv.setTextColor(amberAccent)
+        } else {
+            timerDelayTv.text = if (isFa) "برای اتصال لمس کنید" else "Tap power button to connect"
+            timerDelayTv.setTextColor(textMuted)
+        }
+    }
+
+    private fun showCoreError(reason: String) {
+        lastCoreError = reason
+        val isFa = GlorySessionPrefs.isPersian(this)
+        val hint = if (isFa) " (برای مشاهده لاگ کامل لمس کنید)" else " (Tap to view full logs)"
+        errorBannerTv.text = "⚠️ $reason$hint"
+        errorBannerTv.visibility = View.VISIBLE
+    }
+
+    private fun clearCoreError() {
+        lastCoreError = null
+        errorBannerTv.visibility = View.GONE
     }
 
     private fun reloadFromV2rayStore() {
@@ -334,7 +618,7 @@ class GloryDashboardActivity : AppCompatActivity() {
 
         if (servers.isEmpty()) {
             val emptyTv = TextView(this).apply {
-                text = if (isFa) "سروری یافت نشد. روی بروزرسانی بزنید." else "No servers found. Tap Sync."
+                text = if (isFa) "سروری یافت نشد. روی «آپدیت» بزنید." else "No servers found. Tap Sync."
                 setTextColor(textMuted)
                 gravity = Gravity.CENTER
                 setPadding(dp(16), dp(24), dp(16), dp(24))
@@ -349,7 +633,7 @@ class GloryDashboardActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(58)
+                minimumHeight = dp(60)
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 background = roundedDrawable(
                     if (isSelected) Color.parseColor("#0C2B42") else cardSurface,
@@ -363,11 +647,15 @@ class GloryDashboardActivity : AppCompatActivity() {
                 setOnClickListener {
                     GlorySubscriptionBridge.selectServer(node.guid)
                     renderServerList()
-                    updateConnectionUi()
                     if (isConnected) {
-                        GlorySubscriptionBridge.stopV2Ray(this@GloryDashboardActivity)
-                        mainHandler.postDelayed({ startTunnelNow() }, 350L)
+                        isRestarting = true
+                        isConnecting = true
+                        clearCoreError()
+                        mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                        mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
+                        GlorySubscriptionBridge.restartV2Ray(this@GloryDashboardActivity)
                     }
+                    updateConnectionUi()
                 }
             }
 
@@ -383,8 +671,14 @@ class GloryDashboardActivity : AppCompatActivity() {
                 typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             }
 
+            val metaParts = buildList {
+                add(node.protocol)
+                if (node.transport.isNotBlank()) add(node.transport)
+                add("${node.port}")
+            }.joinToString(" • ")
+
             val protoTv = TextView(this).apply {
-                text = "${node.protocol} • ${node.port}"
+                text = metaParts
                 setTextColor(textMuted)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.MONOSPACE
@@ -421,9 +715,14 @@ class GloryDashboardActivity : AppCompatActivity() {
     }
 
     private fun toggleConnection() {
-        if (isConnected) {
+        if (isConnected || isConnecting) {
+            mainHandler.removeCallbacks(connectTimeoutWatchdog)
+            isConnecting = false
+            isRestarting = false
             GlorySubscriptionBridge.stopV2Ray(this)
             isConnected = false
+            connectedSinceMs = 0L
+            realTunnelDelayText = null
             updateConnectionUi()
             return
         }
@@ -432,7 +731,7 @@ class GloryDashboardActivity : AppCompatActivity() {
             val isFa = GlorySessionPrefs.isPersian(this)
             Toast.makeText(
                 this,
-                if (isFa) "ابتدا لیست سرورها را بروزرسانی کنید" else "Sync servers first",
+                if (isFa) "ابتدا لیست سرورها را آپدیت کنید" else "Sync servers first",
                 Toast.LENGTH_SHORT
             ).show()
             return
@@ -442,8 +741,18 @@ class GloryDashboardActivity : AppCompatActivity() {
             GlorySubscriptionBridge.selectServer(servers.first().guid)
         }
 
+        clearCoreError()
+        isConnecting = true
+        updateConnectionUi()
+
+        if (!GlorySubscriptionBridge.isVpnMode()) {
+            startTunnelNow()
+            return
+        }
+
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
+            GloryDiagnosticsLog.log("PERM", "Launching system VpnService.prepare dialog")
             vpnPermissionLauncher.launch(prepare)
         } else {
             startTunnelNow()
@@ -451,11 +760,88 @@ class GloryDashboardActivity : AppCompatActivity() {
     }
 
     private fun startTunnelNow() {
-        val started = GlorySubscriptionBridge.startV2Ray(this)
-        if (started) {
-            isConnected = true
-            updateConnectionUi()
+        mainHandler.removeCallbacks(connectTimeoutWatchdog)
+        mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
+
+        executor.execute {
+            GlorySubscriptionBridge.ensureAssetsInitialized(this)
+            runOnUiThread {
+                val started = GlorySubscriptionBridge.startV2Ray(this)
+                if (!started) {
+                    mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                    isConnecting = false
+                    showCoreError("Failed to start Xray service")
+                    updateConnectionUi()
+                }
+            }
         }
+    }
+
+    private fun openDiagnosticsDialog() {
+        val isFa = GlorySessionPrefs.isPersian(this)
+        val loadingDialog = AlertDialog.Builder(this)
+            .setTitle(if (isFa) "لاگ و عیب‌یابی اتصال" else "Connection Logs & Diagnostics")
+            .setMessage(if (isFa) "در حال جمع‌آوری لاگ‌ها..." else "Collecting diagnostics...")
+            .create()
+        loadingDialog.show()
+
+        executor.execute {
+            val report = GloryDiagnosticsLog.collectFullReport(this)
+            runOnUiThread {
+                loadingDialog.dismiss()
+                val logView = TextView(this).apply {
+                    text = report
+                    setTextColor(textPrimary)
+                    setBackgroundColor(bgObsidian)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.MONOSPACE
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                    setTextIsSelectable(true)
+                }
+                val scroll = ScrollView(this).apply {
+                    addView(logView)
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(if (isFa) "لاگ زنده اتصال (Xray / TUN)" else "Live Connection Logs (Xray / TUN)")
+                    .setView(scroll)
+                    .setPositiveButton(if (isFa) "کپی لاگ" else "Copy Logs") { _, _ ->
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("GloryVPN Logs", report))
+                        Toast.makeText(
+                            this,
+                            if (isFa) "لاگ کامل کپی شد" else "Logs copied to clipboard",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .setNeutralButton(if (isFa) "لاگ کامل Xray / تنظیمات" else "Xray Logcat / Core Settings") { _, _ ->
+                        showAdvancedCoreToolsDialog()
+                    }
+                    .setNegativeButton(if (isFa) "بستن" else "Close", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showAdvancedCoreToolsDialog() {
+        val isFa = GlorySessionPrefs.isPersian(this)
+        val items = arrayOf(
+            if (isFa) "مشاهده Logcat زنده هسته v2rayNG" else "Open v2rayNG Live Logcat",
+            if (isFa) "تنظیمات هسته (مسیریابی / DNS / TUN)" else "Core Settings (Routing / DNS / TUN)",
+            if (isFa) "پاک کردن حافظه لاگ" else "Clear App Event Logs"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(if (isFa) "ابزارهای هسته v2rayNG" else "v2rayNG Core Tools")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(this, LogcatActivity::class.java))
+                    1 -> startActivity(Intent(this, SettingsActivity::class.java))
+                    2 -> {
+                        GloryDiagnosticsLog.clear()
+                        Toast.makeText(this, if (isFa) "لاگ پاک شد" else "Cleared", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
     }
 
     private fun refreshFromCloudflare() {
@@ -480,6 +866,7 @@ class GloryDashboardActivity : AppCompatActivity() {
                         ).show()
                     }
                 }
+
                 is GloryCheckResult.Rejected -> {
                     GlorySubscriptionBridge.clearAllGloryData(this)
                     runOnUiThread {
@@ -487,6 +874,7 @@ class GloryDashboardActivity : AppCompatActivity() {
                         returnToLogin(res.reason)
                     }
                 }
+
                 is GloryCheckResult.NetworkError -> {
                     runOnUiThread {
                         refreshBtn.isEnabled = true
@@ -544,11 +932,11 @@ class GloryDashboardActivity : AppCompatActivity() {
     private fun smallActionBtn(color: Int, bg: Int, stroke: Int, onClick: () -> Unit): Button {
         return Button(this).apply {
             setTextColor(color)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             isAllCaps = false
             minimumHeight = dp(48)
             minimumWidth = dp(48)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             background = roundedDrawable(bg, stroke, dp(12))
             setOnClickListener { onClick() }
         }
