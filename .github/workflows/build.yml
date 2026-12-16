@@ -1,0 +1,236 @@
+name: Build & Release Glory VPN (v2rayNG Core)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      v2rayng_ref:
+        description: "2dust/v2rayNG branch or release tag (e.g., master or 1.9.34)"
+        required: false
+        default: "master"
+      release_version:
+        description: "Glory VPN release tag (leave empty for auto glory-v<run_number>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-glory-vpn:
+    name: Build Signed Glory VPN APKs (arm64-v8a, armeabi-v7a, universal)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Glory VPN Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Clone official 2dust/v2rayNG WITH submodules (hev-socks5-tunnel)
+        env:
+          V2RAYNG_REF: ${{ github.event.inputs.v2rayng_ref || 'master' }}
+        run: |
+          echo "Cloning 2dust/v2rayNG ref=${V2RAYNG_REF} with --recurse-submodules..."
+          git clone --recurse-submodules --depth=1 --branch "${V2RAYNG_REF}" \
+            https://github.com/2dust/v2rayNG.git v2rayng_src
+          cd v2rayng_src
+          git submodule update --init --recursive
+
+          # Verify hev-socks5-tunnel C sources exist so libhev-socks5-tunnel.so compiles with NDK
+          if ! find . -path "*hev-socks5-tunnel*" -name "*.c" | grep -q .; then
+            echo "::error::hev-socks5-tunnel submodule sources are missing! Aborting to prevent TUN crash."
+            exit 1
+          fi
+          echo "Verified hev-socks5-tunnel native submodule sources are present."
+
+      - name: Install required Android NDK for libhev-socks5-tunnel.so
+        run: |
+          GRADLE_FILE="v2rayng_src/V2rayNG/app/build.gradle.kts"
+          [ -f "$GRADLE_FILE" ] || GRADLE_FILE="v2rayng_src/V2rayNG/app/build.gradle"
+          NDK_VER=$(grep -oE 'ndkVersion\s*=?\s*"[^"]+"' "$GRADLE_FILE" | head -n1 | sed -E 's/.*"([^"]+)"/\1/' || true)
+          if [ -z "$NDK_VER" ]; then
+            NDK_VER="27.2.12479018"
+          fi
+          echo "Installing NDK ${NDK_VER}..."
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "ndk;${NDK_VER}" "cmake;3.22.1" "build-tools;35.0.0"
+
+      - name: Download libv2ray.aar from 2dust/AndroidLibXrayLite
+        run: |
+          mkdir -p v2rayng_src/V2rayNG/app/libs
+          AAR_URL=$(curl -fsSL https://api.github.com/repos/2dust/AndroidLibXrayLite/releases/latest \
+            | python3 -c 'import sys, json; assets = json.load(sys.stdin).get("assets", []); urls = [a["browser_download_url"] for a in assets if a["name"].endswith(".aar")]; print(urls[0] if urls else "")')
+          if [ -z "$AAR_URL" ]; then
+            AAR_URL="https://github.com/2dust/AndroidLibXrayLite/releases/latest/download/libv2ray.aar"
+          fi
+          echo "Downloading libv2ray.aar from ${AAR_URL}..."
+          curl -fL --retry 3 -o v2rayng_src/V2rayNG/app/libs/libv2ray.aar "$AAR_URL"
+          ls -lh v2rayng_src/V2rayNG/app/libs/libv2ray.aar
+          test -s v2rayng_src/V2rayNG/app/libs/libv2ray.aar
+
+      - name: Download geoip.dat and geosite.dat
+        run: |
+          ASSETS_DIR="v2rayng_src/V2rayNG/app/src/main/assets"
+          mkdir -p "$ASSETS_DIR"
+          curl -fL --retry 3 -o "${ASSETS_DIR}/geoip.dat" \
+            https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+          curl -fL --retry 3 -o "${ASSETS_DIR}/geosite.dat" \
+            https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+          ls -lh "${ASSETS_DIR}/geoip.dat" "${ASSETS_DIR}/geosite.dat"
+
+      - name: Apply Glory VPN Patch (Dark Login Gate, Cloudflare API, Minimal UI, Branding)
+        run: |
+          python3 v2rayng-patch/apply_glory_patch.py "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/v2rayng_src"
+
+      - name: Compile Release APKs with NDK (libhev-socks5-tunnel.so + Xray Core)
+        working-directory: v2rayng_src/V2rayNG
+        run: |
+          chmod +x gradlew
+          TASKS=$(./gradlew :app:tasks --all --quiet || true)
+          if echo "$TASKS" | grep -q "assembleFdroidRelease"; then
+            echo "Running :app:assembleFdroidRelease..."
+            ./gradlew :app:assembleFdroidRelease --no-daemon --stacktrace
+          else
+            echo "Running :app:assembleRelease..."
+            ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          fi
+
+      - name: Verify libhev-socks5-tunnel.so inside built APKs
+        run: |
+          APK_LIST=$(find v2rayng_src/V2rayNG/app/build/outputs/apk -type f -name "*.apk")
+          if [ -z "$APK_LIST" ]; then
+            echo "::error::No APKs produced by Gradle!"
+            exit 1
+          fi
+          for apk in $APK_LIST; do
+            echo "Inspecting native libraries in $apk ..."
+            unzip -l "$apk" | grep "libhev-socks5-tunnel.so" || {
+              echo "::error::libhev-socks5-tunnel.so is MISSING in $apk!"
+              exit 1
+            }
+          done
+          echo "All APKs verified to bundle libhev-socks5-tunnel.so!"
+
+      - name: Sign arm64-v8a, armeabi-v7a, and universal APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p release_apks
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/glory_release.jks"
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using signing keystore from GitHub Secrets..."
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            KS_PASS="$KEYSTORE_PASSWORD"
+            K_ALIAS="${KEY_ALIAS:-gloryvpn}"
+            K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          else
+            echo "KEYSTORE_BASE64 secret not set; generating release signing keystore automatically..."
+            KS_PASS="GloryVpnRelease2026!"
+            K_ALIAS="gloryvpn"
+            K_PASS="GloryVpnRelease2026!"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -alias "$K_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$K_PASS" \
+              -dname "CN=Glory VPN, OU=Mobile, O=Glory VPN, L=Global, S=Global, C=US"
+          fi
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          TAG_VER="${{ github.event.inputs.release_version }}"
+          if [ -z "$TAG_VER" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG_VER="${GITHUB_REF#refs/tags/}"
+            else
+              TAG_VER="glory-v${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          echo "RELEASE_TAG=${TAG_VER}" >> "$GITHUB_ENV"
+
+          sign_variant() {
+            local pattern="$1"
+            local label="$2"
+            local src_apk
+            src_apk=$(find v2rayng_src/V2rayNG/app/build/outputs/apk -type f -name "*${pattern}*.apk" | head -n 1 || true)
+            if [ -z "$src_apk" ]; then
+              echo "::warning::Variant ${label} not found for pattern ${pattern}"
+              return 0
+            fi
+            local aligned="release_apks/aligned-${label}.apk"
+            local signed="release_apks/GloryVPN-${TAG_VER}-${label}.apk"
+            "$ZIPALIGN" -f -p 4 "$src_apk" "$aligned"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$K_ALIAS" \
+              --ks-pass "pass:${KS_PASS}" \
+              --key-pass "pass:${K_PASS}" \
+              --out "$signed" \
+              "$aligned"
+            "$APKSIGNER" verify --verbose "$signed"
+            rm -f "$aligned" "${signed}.idsig"
+          }
+
+          sign_variant "arm64-v8a" "arm64-v8a"
+          sign_variant "armeabi-v7a" "armeabi-v7a"
+          sign_variant "universal" "universal"
+
+          # If Gradle produced a single non-split release APK, package it as universal
+          if [ -z "$(ls -A release_apks/*.apk 2>/dev/null)" ]; then
+            FALLBACK_APK=$(find v2rayng_src/V2rayNG/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+            "$ZIPALIGN" -f -p 4 "$FALLBACK_APK" "release_apks/aligned-universal.apk"
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-key-alias "$K_ALIAS" \
+              --ks-pass "pass:${KS_PASS}" \
+              --key-pass "pass:${K_PASS}" \
+              --out "release_apks/GloryVPN-${TAG_VER}-universal.apk" \
+              "release_apks/aligned-universal.apk"
+            rm -f "release_apks/aligned-universal.apk" "release_apks/GloryVPN-${TAG_VER}-universal.apk.idsig"
+          fi
+
+          (cd release_apks && sha256sum *.apk > SHA256SUMS.txt)
+          ls -lh release_apks/
+          rm -f "$KEYSTORE_PATH"
+
+      - name: Publish Signed APKs directly to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Glory VPN ${{ env.RELEASE_TAG }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          body: |
+            ## ⚡ Glory VPN (${{ env.RELEASE_TAG }})
+
+            Built automatically from official `2dust/v2rayNG` with `--recurse-submodules` (`libhev-socks5-tunnel.so` compiled via Android NDK), latest `libv2ray.aar` (`AndroidLibXrayLite`), and updated `geoip.dat` + `geosite.dat`.
+
+            ### Included Signed APKs
+            - **arm64-v8a** — Modern 64-bit Android devices (recommended)
+            - **armeabi-v7a** — Older 32-bit Android devices
+            - **universal** — All CPU architectures in one package
+
+            ### Key Features
+            - Mandatory dark-mode subscriber login gate verified live against Cloudflare Workers (`/api/app/check/{token}`)
+            - Dedicated Glory VPN panel link parsing (`/sub/{token}` & `/info/{token}`) with automatic MMKV subscription import & update
+            - Minimalist RTL Persian / LTR English dashboard with Connect Orb, Subscription Status Card, and real TCP ping testing
+          files: |
+            release_apks/*.apk
+            release_apks/SHA256SUMS.txt

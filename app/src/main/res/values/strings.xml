@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Glory VPN</string>
+    <string name="vpn_service_label">Glory VPN Tunnel</string>
+    <string name="cd_brand_logo">Glory VPN emblem</string>
+    <string name="cd_login_banner">Encrypted cyber network banner</string>
+    <string name="cd_connect_button">Connect or disconnect VPN</string>
+    <string name="cd_language_switch">Switch language between Persian and English</string>
+    <string name="cd_refresh_subscription">Refresh subscription and server list</string>
+    <string name="cd_logout">Log out and remove subscription</string>
+    <string name="cd_paste_link">Paste subscription link from clipboard</string>
+    <string name="cd_clear_input">Clear subscription input</string>
+    <string name="cd_copy_sub_link">Copy subscription link</string>
+    <string name="cd_test_ping">Test server latency</string>
+</resources>

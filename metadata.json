@@ -1,0 +1,6 @@
+{
+  "name": "Glory VPN",
+  "description": "Dark-mode VPN client for Glory VPN Cloudflare Workers subscription panel with automated 2dust/v2rayNG GitHub Actions build pipeline.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
