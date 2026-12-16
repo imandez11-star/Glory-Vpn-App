@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
 Glory VPN deterministic patcher for official 2dust/v2rayNG source tree.
-- Injects Glory VPN dark-mode Login Gate, Cloudflare API checker, MMKV auto-import bridge,
-  and Minimalist Dashboard wrapping LauncherManager / CoreServiceManager.
-- Rebrands app_name, applicationId, and installs Glory VPN adaptive/legacy launcher icons
-  with collision-free drawable names so AAPT2 never encounters duplicate resources.
-- Moves MAIN/LAUNCHER intent filter to GloryLoginActivity so users cannot bypass subscription verification.
+- Injects Glory VPN Jetpack Compose Material 3 Login Gate, Cloudflare API checker,
+  MMKV auto-import & Split Tunneling bridge, Navigation Drawer, Auto-Best Server,
+  Auto-Ping sorting, Dark/Light themes, and Live Logs & Diagnostics screens.
+- Bundles Vazirmatn, Space Grotesk, and JetBrains Mono fonts + banner & launcher icons
+  using collision-free resource names.
+- Upgrades NotificationManager.kt for rich Glory VPN notification (chronometer, brand color,
+  clean speed formatting, and tap-to-open GloryDashboardActivity).
+- Moves MAIN/LAUNCHER intent filter solely to GloryLoginActivity.
 """
 
 import re
@@ -87,19 +90,39 @@ def patch_strings(res_dir: Path) -> None:
     print("[GloryPatch] Updated app_name to 'Glory VPN' across resource locales")
 
 
-def copy_icons(repo_root: Path, v2ray_res_dir: Path) -> None:
+def copy_visual_assets_and_fonts(repo_root: Path, v2ray_res_dir: Path) -> None:
     src_res = repo_root / "app" / "src" / "main" / "res"
     if not src_res.exists():
-        print("[GloryPatch] Source res dir not found; skipping icon copy")
+        print("[GloryPatch] Source res dir not found; skipping asset copy")
         return
 
+    dst_drawable = v2ray_res_dir / "drawable"
+    dst_drawable.mkdir(parents=True, exist_ok=True)
+
+    # 1. Copy Glory VPN fonts with collision-free resource names
+    src_font = src_res / "font"
+    dst_font = v2ray_res_dir / "font"
+    dst_font.mkdir(parents=True, exist_ok=True)
+    for src_name, dst_name in [
+        ("vazirmatn.ttf", "glory_vazirmatn.ttf"),
+        ("space_grotesk.ttf", "glory_space_grotesk.ttf"),
+        ("jetbrains_mono.ttf", "glory_jetbrains_mono.ttf"),
+    ]:
+        f = src_font / src_name
+        if f.exists():
+            shutil.copy2(f, dst_font / dst_name)
+    print("[GloryPatch] Installed Vazirmatn, Space Grotesk & JetBrains Mono fonts")
+
+    # 2. Copy login atmospheric banner
+    banner_src = src_res / "drawable" / "img_glory_banner_1797451479285.jpg"
+    if banner_src.exists():
+        shutil.copy2(banner_src, dst_drawable / "glory_banner.jpg")
+
+    # 3. Copy adaptive & legacy launcher icons cleanly
     icon_art = src_res / "drawable" / "ic_glory_icon_art.png"
     if icon_art.exists():
-        dst_drawable = v2ray_res_dir / "drawable"
-        dst_drawable.mkdir(parents=True, exist_ok=True)
         shutil.copy2(icon_art, dst_drawable / "glory_icon_art.png")
 
-        # Use collision-free drawable names so we don't clash with v2rayNG's values/ic_launcher_background.xml
         (dst_drawable / "glory_launcher_bg.xml").write_text(
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
@@ -128,7 +151,6 @@ def copy_icons(repo_root: Path, v2ray_res_dir: Path) -> None:
         (dst_anydpi / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
         (dst_anydpi / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
 
-    # Replace legacy raster launcher icons across all densities
     for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
         src_mip = src_res / f"mipmap-{density}"
         dst_mip = v2ray_res_dir / f"mipmap-{density}"
@@ -139,7 +161,48 @@ def copy_icons(repo_root: Path, v2ray_res_dir: Path) -> None:
             for png in src_mip.glob("ic_launcher*.png"):
                 shutil.copy2(png, dst_mip / png.name)
 
-    print("[GloryPatch] Installed Glory VPN adaptive & legacy launcher icons cleanly")
+    print("[GloryPatch] Installed Glory VPN icons and banner cleanly")
+
+
+def patch_notification_manager(v2ray_app_dir: Path) -> None:
+    nm_path = (
+        v2ray_app_dir / "src" / "main" / "java" / "com" / "v2ray" / "ang" / "handler" / "NotificationManager.kt"
+    )
+    if not nm_path.exists():
+        print("[GloryPatch] NotificationManager.kt not found; skipping notification upgrade")
+        return
+
+    src = nm_path.read_text(encoding="utf-8")
+
+    # 1. Tap notification opens GloryDashboardActivity instead of v2rayNG MainActivity
+    src = src.replace(
+        "Intent(service, MainActivity::class.java)",
+        "Intent(service, com.v2ray.ang.glory.GloryDashboardActivity::class.java)",
+    )
+
+    # 2. Polish notification title, chronometer, subtext, and Glory VPN accent color
+    old_title = '.setContentTitle(currentConfig?.remarks ?: service.getString(R.string.app_name))'
+    new_title = (
+        '.setContentTitle("⚡ Glory VPN • ${currentConfig?.remarks ?: service.getString(R.string.app_name)}")\n'
+        '            .setSubText("متصل و ایمن • Connected")\n'
+        '            .setColor(0xFF0284C7.toInt())'
+    )
+    if old_title in src:
+        src = src.replace(old_title, new_title, 1)
+
+    old_when = ".setShowWhen(false)"
+    new_when = ".setShowWhen(true)\n            .setUsesChronometer(true)"
+    if old_when in src:
+        src = src.replace(old_when, new_when, 1)
+
+    # 3. Cleaner speed line formatting (▲ Upload • ▼ Download)
+    old_speed = 'text.append("•  ${up.toLong().toSpeedString()}↑  ${down.toLong().toSpeedString()}↓\\n")'
+    new_speed = 'text.append("  ▲ ${up.toLong().toSpeedString()}  •  ▼ ${down.toLong().toSpeedString()}\\n")'
+    if old_speed in src:
+        src = src.replace(old_speed, new_speed, 1)
+
+    nm_path.write_text(src, encoding="utf-8")
+    print("[GloryPatch] Upgraded NotificationManager.kt -> Glory VPN title, live chronometer, accent color & speed UI")
 
 
 def patch_gradle(app_dir: Path) -> None:
@@ -150,19 +213,8 @@ def patch_gradle(app_dir: Path) -> None:
         raise RuntimeError(f"No build.gradle(.kts) found in {app_dir}")
 
     text = target.read_text(encoding="utf-8")
-
-    # Rebrand applicationId cleanly while preserving namespace (com.v2ray.ang) and v2rayNG's existing ABI splits
-    text = re.sub(
-        r'applicationId\s*=\s*"com\.v2ray\.ang"',
-        'applicationId = "com.gloryvpn.client"',
-        text,
-    )
-    text = re.sub(
-        r'applicationId\s+"com\.v2ray\.ang"',
-        'applicationId "com.gloryvpn.client"',
-        text,
-    )
-
+    text = re.sub(r'applicationId\s*=\s*"com\.v2ray\.ang"', 'applicationId = "com.gloryvpn.client"', text)
+    text = re.sub(r'applicationId\s+"com\.v2ray\.ang"', 'applicationId "com.gloryvpn.client"', text)
     target.write_text(text, encoding="utf-8")
     print(f"[GloryPatch] Patched {target.name} (applicationId=com.gloryvpn.client; preserved native ABI splits)")
 
@@ -181,25 +233,6 @@ def copy_glory_sources(repo_root: Path, v2ray_app_dir: Path) -> None:
         print(f"[GloryPatch] Injected {kt_file.name} -> {dst_pkg}")
 
 
-def patch_notification_target(v2ray_app_dir: Path) -> None:
-    nm_path = (
-        v2ray_app_dir / "src" / "main" / "java" / "com" / "v2ray" / "ang" / "handler" / "NotificationManager.kt"
-    )
-    if not nm_path.exists():
-        print("[GloryPatch] NotificationManager.kt not found; skipping notification target patch")
-        return
-
-    src = nm_path.read_text(encoding="utf-8")
-    target = "Intent(service, MainActivity::class.java)"
-    replacement = "Intent(service, com.v2ray.ang.glory.GloryDashboardActivity::class.java)"
-    if target in src:
-        src = src.replace(target, replacement)
-        nm_path.write_text(src, encoding="utf-8")
-        print("[GloryPatch] Patched NotificationManager.kt -> VPN notification opens GloryDashboardActivity")
-    else:
-        print("[GloryPatch] NotificationManager.kt already patched or pattern unchanged")
-
-
 def main() -> None:
     if len(sys.argv) < 3:
         print("Usage: apply_glory_patch.py <repo_root> <v2rayng_root>")
@@ -214,10 +247,10 @@ def main() -> None:
         raise RuntimeError(f"Could not locate v2rayNG app directory under {v2ray_root}")
 
     copy_glory_sources(repo_root, v2ray_app_dir)
-    copy_icons(repo_root, v2ray_app_dir / "src" / "main" / "res")
+    copy_visual_assets_and_fonts(repo_root, v2ray_app_dir / "src" / "main" / "res")
     patch_strings(v2ray_app_dir / "src" / "main" / "res")
     patch_manifest(v2ray_app_dir / "src" / "main" / "AndroidManifest.xml")
-    patch_notification_target(v2ray_app_dir)
+    patch_notification_manager(v2ray_app_dir)
     patch_gradle(v2ray_app_dir)
     print("[GloryPatch] Glory VPN patch applied successfully!")
 

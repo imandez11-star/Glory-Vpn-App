@@ -48,6 +48,8 @@ object GlorySessionPrefs {
     private const val KEY_EXPIRE_AT = "expire_at"
     private const val KEY_BRAND = "brand_name"
     private const val KEY_LANG = "lang"
+    private const val KEY_DARK_MODE = "dark_mode"
+    private const val KEY_AUTO_BEST = "auto_best_server"
     private const val KEY_SUB_ID = "v2rayng_sub_id"
 
     fun save(context: Context, info: GlorySubInfo) {
@@ -106,11 +108,39 @@ object GlorySessionPrefs {
         return nextFa
     }
 
+    fun isDarkMode(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DARK_MODE, true)
+    }
+
+    fun toggleDarkMode(context: Context): Boolean {
+        val nextDark = !isDarkMode(context)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_DARK_MODE, nextDark)
+            .apply()
+        return nextDark
+    }
+
+    fun isAutoBestServer(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_BEST, true)
+    }
+
+    fun setAutoBestServer(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_BEST, enabled)
+            .apply()
+    }
+
     fun clear(context: Context) {
         val lang = if (isPersian(context)) "FA" else "EN"
+        val dark = isDarkMode(context)
+        val autoBest = isAutoBestServer(context)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .clear()
             .putString(KEY_LANG, lang)
+            .putBoolean(KEY_DARK_MODE, dark)
+            .putBoolean(KEY_AUTO_BEST, autoBest)
             .apply()
     }
 }

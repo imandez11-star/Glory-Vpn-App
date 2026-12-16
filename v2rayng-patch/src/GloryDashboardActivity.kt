@@ -9,83 +9,142 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Color as AndroidColor
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.ui.mobile.LogcatActivity
 import com.v2ray.ang.ui.mobile.SettingsActivity
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+private enum class GloryDashScreen {
+    HOME,
+    LOGS,
+    SPLIT_TUNNELING
+}
 
 /**
- * Minimalist Glory VPN Dashboard wrapping 2dust/v2rayNG's native Xray + libhev-socks5-tunnel.so engine.
- * Uses official BROADCAST_ACTION_ACTIVITY IPC with the :daemon process (never calls CoreServiceManager
- * from the UI process!), initializes geoip/geosite assets, supports all v2rayNG protocols, displays
- * real Xray tunnel delay, and includes a built-in Live Logs & Diagnostics viewer.
+ * Full Jetpack Compose Material 3 Glory VPN Dashboard wrapping 2dust/v2rayNG's native Xray + HevTUN core.
+ * - Uses official BROADCAST_ACTION_ACTIVITY IPC with :daemon process
+ * - Auto-pings ALL servers on launch and sorts ascending by latency
+ * - Supports Smart Connect (Best Server), Dark & Light modes, RTL/LTR Navigation Drawer,
+ *   Pro Split Tunneling via native MMKV, and redesigned Live Logs & Diagnostics.
  */
-class GloryDashboardActivity : AppCompatActivity() {
+class GloryDashboardActivity : ComponentActivity() {
 
-    private val bgObsidian = Color.parseColor("#060A13")
-    private val cardSurface = Color.parseColor("#10192B")
-    private val tileSurface = Color.parseColor("#162238")
-    private val borderColor = Color.parseColor("#1E2D45")
-    private val cyanAccent = Color.parseColor("#38BDF8")
-    private val emeraldAccent = Color.parseColor("#10B981")
-    private val amberAccent = Color.parseColor("#F59E0B")
-    private val crimsonAccent = Color.parseColor("#F43F5E")
-    private val crimsonBg = Color.parseColor("#38101C")
-    private val textPrimary = Color.parseColor("#F8FAFC")
-    private val textMuted = Color.parseColor("#94A3B8")
-
-    private val executor = Executors.newFixedThreadPool(4)
+    private val ioExecutor = Executors.newFixedThreadPool(8)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pingGeneration = AtomicInteger(0)
 
-    private lateinit var rootScroll: ScrollView
-    private lateinit var brandTitleTv: TextView
-    private lateinit var langBtn: Button
-    private lateinit var logsBtn: Button
-    private lateinit var refreshBtn: Button
-    private lateinit var logoutBtn: Button
-    private lateinit var errorBannerTv: TextView
-    private lateinit var powerBtn: Button
-    private lateinit var statusTv: TextView
-    private lateinit var timerDelayTv: TextView
-    private lateinit var activeServerTv: TextView
-    private lateinit var userTitleTv: TextView
-    private lateinit var daysValueTv: TextView
-    private lateinit var quotaValueTv: TextView
-    private lateinit var serversHeaderTv: TextView
-    private lateinit var pingBtn: Button
-    private lateinit var serverListContainer: LinearLayout
+    private var isPersian by mutableStateOf(true)
+    private var isDark by mutableStateOf(true)
+    private var currentScreen by mutableStateOf(GloryDashScreen.HOME)
+    private var subInfo by mutableStateOf<GlorySubInfo?>(null)
+    private var servers by mutableStateOf<List<GloryV2rayNode>>(emptyList())
+    private var selectedGuid by mutableStateOf<String?>(null)
+    private var autoBestServer by mutableStateOf(true)
+    private var isConnected by mutableStateOf(false)
+    private var isConnecting by mutableStateOf(false)
+    private var isRestarting by mutableStateOf(false)
+    private var isRefreshing by mutableStateOf(false)
+    private var isTestingPings by mutableStateOf(false)
+    private var connectedSinceMs by mutableLongStateOf(0L)
+    private var elapsedSeconds by mutableLongStateOf(0L)
+    private var realTunnelDelayText by mutableStateOf<String?>(null)
+    private var coreErrorBanner by mutableStateOf<String?>(null)
+    private var splitEnabled by mutableStateOf(false)
+    private var splitBypass by mutableStateOf(true)
+    private var splitPackages by mutableStateOf<Set<String>>(emptySet())
+    private var assetHealth by mutableStateOf(GloryAssetHealth(-1, -1, -1, -1, -1))
+    private var showLogoutDialog by mutableStateOf(false)
 
-    private var servers: MutableList<GloryV2rayNode> = mutableListOf()
-    private var isConnected = false
-    private var isConnecting = false
-    private var isRestarting = false
-    private var connectedSinceMs = 0L
-    private var realTunnelDelayText: String? = null
-    private var lastCoreError: String? = null
     private var receiverRegistered = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -98,90 +157,80 @@ class GloryDashboardActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            GloryDiagnosticsLog.log("PERM", "VpnService permission granted")
+            GloryDiagnosticsLog.log("PERM", "VpnService permission granted", GloryLogLevel.SUCCESS)
             startTunnelNow()
         } else {
             isConnecting = false
-            updateConnectionUi()
-            val isFa = GlorySessionPrefs.isPersian(this)
-            val msg = if (isFa) "مجوز VPN توسط سیستم تایید نشد." else "Android VPN permission denied."
-            GloryDiagnosticsLog.log("PERM", msg)
-            showCoreError(msg)
+            val msg = if (isPersian) "مجوز VPN توسط سیستم تایید نشد." else "Android VPN permission denied."
+            GloryDiagnosticsLog.log("PERM", msg, GloryLogLevel.ERROR)
+            coreErrorBanner = msg
         }
     }
 
-    /**
-     * Official v2rayNG IPC BroadcastReceiver listening to :bg daemon state updates.
-     */
     private val daemonReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val safeIntent = intent ?: return
-            val key = safeIntent.getIntExtra("key", 0)
-            when (key) {
+            when (safeIntent.getIntExtra("key", 0)) {
                 AppConfig.MSG_STATE_RUNNING -> {
-                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_RUNNING")
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_RUNNING", GloryLogLevel.SUCCESS)
                     mainHandler.removeCallbacks(connectTimeoutWatchdog)
                     isConnecting = false
                     isRestarting = false
                     isConnected = true
                     if (connectedSinceMs == 0L) connectedSinceMs = System.currentTimeMillis()
-                    clearCoreError()
-                    updateConnectionUi()
+                    coreErrorBanner = null
                 }
 
                 AppConfig.MSG_STATE_NOT_RUNNING -> {
-                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_NOT_RUNNING")
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_NOT_RUNNING", GloryLogLevel.INFO)
                     if (!isRestarting) {
                         isConnecting = false
                         isConnected = false
                         connectedSinceMs = 0L
+                        elapsedSeconds = 0L
                         realTunnelDelayText = null
-                        updateConnectionUi()
                     }
                 }
 
                 AppConfig.MSG_STATE_START_SUCCESS -> {
-                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_START_SUCCESS (Xray core + TUN active)")
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_START_SUCCESS (Xray core + TUN active)", GloryLogLevel.SUCCESS)
                     mainHandler.removeCallbacks(connectTimeoutWatchdog)
                     isConnecting = false
                     isRestarting = false
                     isConnected = true
                     connectedSinceMs = System.currentTimeMillis()
+                    elapsedSeconds = 0L
                     realTunnelDelayText = null
-                    clearCoreError()
-                    updateConnectionUi()
-                    // Automatically verify real end-to-end tunnel connectivity after 1s
+                    coreErrorBanner = null
                     mainHandler.postDelayed({
-                        if (isConnected) {
-                            GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
-                        }
+                        if (isConnected) GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
                     }, 1000L)
                 }
 
                 AppConfig.MSG_STATE_START_FAILURE -> {
                     val reason = safeIntent.getStringExtra("content").orEmpty()
-                        .ifBlank { "Core failed to start (check Logs for details)" }
-                    GloryDiagnosticsLog.log("ERROR", "MSG_STATE_START_FAILURE: $reason")
+                        .ifBlank { "Core failed to start (open Logs for details)" }
+                    GloryDiagnosticsLog.log("ERROR", "MSG_STATE_START_FAILURE: $reason", GloryLogLevel.ERROR)
                     mainHandler.removeCallbacks(connectTimeoutWatchdog)
                     isConnecting = false
                     isRestarting = false
                     isConnected = false
                     connectedSinceMs = 0L
+                    elapsedSeconds = 0L
                     realTunnelDelayText = null
-                    showCoreError(reason)
-                    updateConnectionUi()
+                    coreErrorBanner = reason
                 }
 
                 AppConfig.MSG_STATE_STOP_SUCCESS -> {
-                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_STOP_SUCCESS (restarting=$isRestarting)")
+                    GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_STOP_SUCCESS (restarting=$isRestarting)", GloryLogLevel.INFO)
                     isConnected = false
                     connectedSinceMs = 0L
+                    elapsedSeconds = 0L
                     realTunnelDelayText = null
                     if (!isRestarting) {
                         mainHandler.removeCallbacks(connectTimeoutWatchdog)
                         isConnecting = false
                     }
-                    updateConnectionUi()
                 }
 
                 AppConfig.MSG_MEASURE_DELAY_RESULT -> {
@@ -193,15 +242,14 @@ class GloryDashboardActivity : AppCompatActivity() {
                     }
                     if (result != null) {
                         if (result.delayMillis > 0) {
-                            val extra = listOfNotNull(result.country?.takeIf { it.isNotBlank() }).joinToString(" ")
-                            realTunnelDelayText = if (extra.isNotBlank()) "${result.delayMillis} ms ($extra)" else "${result.delayMillis} ms"
-                            GloryDiagnosticsLog.log("TEST", "Real tunnel delay OK: $realTunnelDelayText")
+                            val country = result.country?.takeIf { it.isNotBlank() }
+                            realTunnelDelayText = if (country != null) "${result.delayMillis} ms ($country)" else "${result.delayMillis} ms"
+                            GloryDiagnosticsLog.log("TEST", "Real tunnel delay OK: $realTunnelDelayText", GloryLogLevel.SUCCESS)
                         } else {
                             val err = result.errorMessage.ifBlank { "No response" }
                             realTunnelDelayText = "ERR: $err"
-                            GloryDiagnosticsLog.log("TEST", "Real tunnel delay failed: $err")
+                            GloryDiagnosticsLog.log("TEST", "Real tunnel delay failed: $err", GloryLogLevel.WARN)
                         }
-                        updateConnectionUi()
                     }
                 }
             }
@@ -211,7 +259,7 @@ class GloryDashboardActivity : AppCompatActivity() {
     private val timerTicker = object : Runnable {
         override fun run() {
             if (isConnected && connectedSinceMs > 0L) {
-                updateTimerLine()
+                elapsedSeconds = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
             }
             mainHandler.postDelayed(this, 1000L)
         }
@@ -220,33 +268,38 @@ class GloryDashboardActivity : AppCompatActivity() {
     private val connectTimeoutWatchdog = Runnable {
         if (isConnecting && !isConnected) {
             isConnecting = false
-            val isFa = GlorySessionPrefs.isPersian(this)
-            val msg = if (isFa) {
-                "پاسخی از هسته Xray دریافت نشد. دکمه «لاگ» را بزنید تا علت دقیق را ببینید."
+            isRestarting = false
+            coreErrorBanner = if (isPersian) {
+                "پاسخی از هسته Xray دریافت نشد. بخش لاگ را بررسی کنید."
             } else {
-                "No start confirmation from Xray core. Tap Logs to inspect details."
+                "No confirmation from Xray core. Inspect Live Logs."
             }
-            GloryDiagnosticsLog.log("WARN", "Connect watchdog timed out after 10s")
-            showCoreError(msg)
-            updateConnectionUi()
+            GloryDiagnosticsLog.log("WARN", "Connect watchdog timed out after 10s", GloryLogLevel.WARN)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bgObsidian
-        window.navigationBarColor = bgObsidian
 
-        val sub = GlorySessionPrefs.load(this)
-        if (sub == null) {
+        val savedSub = GlorySessionPrefs.load(this)
+        if (savedSub == null) {
             returnToLogin(null)
             return
         }
 
-        // Ensure geoip.dat & geosite.dat are copied out of APK assets in background immediately
-        executor.execute { GlorySubscriptionBridge.ensureAssetsInitialized(this) }
+        subInfo = savedSub
+        isPersian = GlorySessionPrefs.isPersian(this)
+        isDark = GlorySessionPrefs.isDarkMode(this)
+        autoBestServer = GlorySessionPrefs.isAutoBestServer(this)
+        applySystemBars(isDark)
+        loadSplitTunnelState()
 
-        // Request POST_NOTIFICATIONS on Android 13+ identically to official v2rayNG MainActivity
+        ioExecutor.execute {
+            GlorySubscriptionBridge.ensureAssetsInitialized(this)
+            val health = GloryDiagnosticsLog.inspectHealth(this)
+            runOnUiThread { assetHealth = health }
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -255,11 +308,148 @@ class GloryDashboardActivity : AppCompatActivity() {
             }
         }
 
-        buildUi()
         registerDaemonReceiver()
-        reloadFromV2rayStore()
-        applyTexts(sub)
+        reloadServersAndAutoPing()
         mainHandler.post(timerTicker)
+
+        setContent {
+            val liveLogs by GloryDiagnosticsLog.entriesFlow.collectAsStateWithLifecycle()
+            LaunchedEffect(isDark) { applySystemBars(isDark) }
+
+            GloryAppTheme(isPersian = isPersian, isDark = isDark) {
+                val activeSub = subInfo ?: return@GloryAppTheme
+                when (currentScreen) {
+                    GloryDashScreen.HOME -> {
+                        GloryHomeScaffold(
+                            isPersian = isPersian,
+                            sub = activeSub,
+                            servers = servers,
+                            selectedGuid = selectedGuid,
+                            autoBestServer = autoBestServer,
+                            isConnected = isConnected,
+                            isConnecting = isConnecting,
+                            isRefreshing = isRefreshing,
+                            isTestingPings = isTestingPings,
+                            elapsedSeconds = elapsedSeconds,
+                            realDelayText = realTunnelDelayText,
+                            coreErrorBanner = coreErrorBanner,
+                            splitEnabled = splitEnabled,
+                            splitCount = splitPackages.size,
+                            hasLogErrors = liveLogs.any { it.level == GloryLogLevel.ERROR },
+                            onToggleConnection = { toggleConnection() },
+                            onBestServerClick = { connectToBestServer() },
+                            onSelectServer = { guid -> onSelectManualServer(guid) },
+                            onTestAllPings = { runConcurrentPingAndSort(autoSelectBest = autoBestServer) },
+                            onTestSinglePing = { guid -> pingSingleServer(guid) },
+                            onRequestRealDelay = {
+                                if (isConnected) {
+                                    GlorySubscriptionBridge.requestRealDelayTest(this)
+                                    Toast.makeText(
+                                        this,
+                                        if (isPersian) "در حال تست تاخیر واقعی..." else "Testing real delay...",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onRefreshSub = { refreshFromCloudflare() },
+                            onCopySubLink = { copyText("GloryVPN Sub", activeSub.subUrl, if (isPersian) "لینک اشتراک کپی شد" else "Subscription link copied") },
+                            onOpenLogs = {
+                                ioExecutor.execute {
+                                    val health = GloryDiagnosticsLog.inspectHealth(this)
+                                    runOnUiThread { assetHealth = health }
+                                }
+                                currentScreen = GloryDashScreen.LOGS
+                            },
+                            onOpenSplitTunneling = {
+                                loadSplitTunnelState()
+                                currentScreen = GloryDashScreen.SPLIT_TUNNELING
+                            },
+                            onOpenCoreSettings = { startActivity(Intent(this, SettingsActivity::class.java)) },
+                            onToggleTheme = { isDark = GlorySessionPrefs.toggleDarkMode(this) },
+                            onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) },
+                            onRequestLogout = { showLogoutDialog = true },
+                            onDismissError = { coreErrorBanner = null }
+                        )
+                    }
+
+                    GloryDashScreen.LOGS -> {
+                        GloryProductionLogsScreen(
+                            isPersian = isPersian,
+                            logs = liveLogs,
+                            health = assetHealth,
+                            onBack = { currentScreen = GloryDashScreen.HOME },
+                            onCopyFullReport = {
+                                ioExecutor.execute {
+                                    val report = GloryDiagnosticsLog.collectFullReport(this)
+                                    runOnUiThread {
+                                        copyText(
+                                            "GloryVPN Logs",
+                                            report,
+                                            if (isPersian) "لاگ کامل کپی شد" else "Full diagnostics copied"
+                                        )
+                                    }
+                                }
+                            },
+                            onClearLogs = { GloryDiagnosticsLog.clear() },
+                            onOpenNativeLogcat = { startActivity(Intent(this, LogcatActivity::class.java)) }
+                        )
+                    }
+
+                    GloryDashScreen.SPLIT_TUNNELING -> {
+                        GloryProductionSplitTunnelScreen(
+                            isPersian = isPersian,
+                            enabled = splitEnabled,
+                            bypassApps = splitBypass,
+                            selectedPackages = splitPackages,
+                            onBack = { currentScreen = GloryDashScreen.HOME },
+                            onSave = { en, bypass, pkgs ->
+                                splitEnabled = en
+                                splitBypass = bypass
+                                splitPackages = pkgs
+                                GlorySubscriptionBridge.saveSplitTunnelSettings(en, bypass, pkgs)
+                                if (isConnected) {
+                                    triggerDaemonRestart()
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (showLogoutDialog) {
+                    val palette = LocalGloryPalette.current
+                    AlertDialog(
+                        onDismissRequest = { showLogoutDialog = false },
+                        containerColor = palette.card,
+                        titleContentColor = palette.textPrimary,
+                        textContentColor = palette.textMuted,
+                        title = { Text(if (isPersian) "خروج از اشتراک" else "Sign Out") },
+                        text = {
+                            Text(
+                                if (isPersian) "آیا می‌خواهید از اشتراک فعلی خارج شوید؟"
+                                else "Disconnect and remove saved subscription?"
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showLogoutDialog = false
+                                    GlorySubscriptionBridge.clearAllGloryData(this)
+                                    returnToLogin(null)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.crimson, contentColor = Color.White)
+                            ) {
+                                Text(if (isPersian) "خروج" else "Sign Out")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showLogoutDialog = false }) {
+                                Text(if (isPersian) "انصراف" else "Cancel", color = palette.textMuted)
+                            }
+                        }
+                    )
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -277,8 +467,23 @@ class GloryDashboardActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(timerTicker)
         mainHandler.removeCallbacks(connectTimeoutWatchdog)
         unregisterDaemonReceiver()
-        executor.shutdownNow()
+        ioExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        val style = if (dark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun loadSplitTunnelState() {
+        splitEnabled = GlorySubscriptionBridge.isSplitTunnelEnabled()
+        splitBypass = GlorySubscriptionBridge.isSplitTunnelBypass()
+        splitPackages = GlorySubscriptionBridge.getSplitTunnelPackages()
     }
 
     private fun registerDaemonReceiver() {
@@ -292,9 +497,9 @@ class GloryDashboardActivity : AppCompatActivity() {
             )
             receiverRegistered = true
             GlorySubscriptionBridge.registerUiClient(this)
-            GloryDiagnosticsLog.log("IPC", "Registered BROADCAST_ACTION_ACTIVITY receiver")
+            GloryDiagnosticsLog.log("IPC", "Registered BROADCAST_ACTION_ACTIVITY receiver", GloryLogLevel.INFO)
         } catch (e: Exception) {
-            GloryDiagnosticsLog.log("IPC", "Failed to register daemon receiver: ${e.message}")
+            GloryDiagnosticsLog.log("IPC", "Failed to register daemon receiver: ${e.message}", GloryLogLevel.ERROR)
         }
     }
 
@@ -311,407 +516,115 @@ class GloryDashboardActivity : AppCompatActivity() {
         receiverRegistered = false
     }
 
-    private fun buildUi() {
-        rootScroll = ScrollView(this).apply {
-            setBackgroundColor(bgObsidian)
-            isFillViewport = true
-        }
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(32), dp(18), dp(32))
-        }
-
-        // Top bar
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        brandTitleTv = TextView(this).apply {
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        langBtn = smallActionBtn(textPrimary, cardSurface, borderColor) {
-            GlorySessionPrefs.toggleLanguage(this)
-            GlorySessionPrefs.load(this)?.let { applyTexts(it) }
-            renderServerList()
-        }
-        logsBtn = smallActionBtn(amberAccent, cardSurface, borderColor) {
-            openDiagnosticsDialog()
-        }
-        refreshBtn = smallActionBtn(cyanAccent, cardSurface, borderColor) {
-            refreshFromCloudflare()
-        }
-        logoutBtn = smallActionBtn(crimsonAccent, cardSurface, borderColor) {
-            confirmLogout()
-        }
-
-        topBar.addView(brandTitleTv)
-        topBar.addView(langBtn)
-        topBar.addView(hSpacer(dp(5)))
-        topBar.addView(logsBtn)
-        topBar.addView(hSpacer(dp(5)))
-        topBar.addView(refreshBtn)
-        topBar.addView(hSpacer(dp(5)))
-        topBar.addView(logoutBtn)
-        root.addView(topBar)
-        root.addView(vSpacer(dp(14)))
-
-        // Core Error Banner (tappable to open full logs)
-        errorBannerTv = TextView(this).apply {
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = roundedDrawable(crimsonBg, crimsonAccent, dp(14))
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-            setOnClickListener { openDiagnosticsDialog() }
-        }
-        root.addView(errorBannerTv)
-
-        // Central Connect Orb
-        val orbContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        powerBtn = Button(this).apply {
-            text = "⏻"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 42f)
-            setTextColor(cyanAccent)
-            layoutParams = LinearLayout.LayoutParams(dp(148), dp(148))
-            background = circleDrawable(Color.parseColor("#0B1220"), cyanAccent, dp(3))
-            setOnClickListener { toggleConnection() }
-        }
-        orbContainer.addView(powerBtn)
-        orbContainer.addView(vSpacer(dp(14)))
-
-        statusTv = TextView(this).apply {
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        }
-        orbContainer.addView(statusTv)
-        orbContainer.addView(vSpacer(dp(4)))
-
-        timerDelayTv = TextView(this).apply {
-            setTextColor(textMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.MONOSPACE
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener {
-                if (isConnected) {
-                    GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
-                    Toast.makeText(
-                        this@GloryDashboardActivity,
-                        if (GlorySessionPrefs.isPersian(this@GloryDashboardActivity)) "در حال تست تاخیر واقعی..." else "Testing real delay...",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-        orbContainer.addView(timerDelayTv)
-        orbContainer.addView(vSpacer(dp(6)))
-
-        activeServerTv = TextView(this).apply {
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            gravity = Gravity.CENTER
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            background = roundedDrawable(cardSurface, borderColor, dp(50))
-        }
-        orbContainer.addView(activeServerTv)
-        root.addView(orbContainer)
-        root.addView(vSpacer(dp(22)))
-
-        // Subscription Status Card
-        val subCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = roundedDrawable(cardSurface, borderColor, dp(20))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        userTitleTv = TextView(this).apply {
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        subCard.addView(userTitleTv)
-        subCard.addView(vSpacer(dp(12)))
-
-        val statsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        daysValueTv = statTile(cyanAccent)
-        quotaValueTv = statTile(emeraldAccent)
-        statsRow.addView(daysValueTv)
-        statsRow.addView(hSpacer(dp(10)))
-        statsRow.addView(quotaValueTv)
-        subCard.addView(statsRow)
-        root.addView(subCard)
-        root.addView(vSpacer(dp(20)))
-
-        // Server List Header
-        val listHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        serversHeaderTv = TextView(this).apply {
-            setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        pingBtn = smallActionBtn(cyanAccent, cardSurface, borderColor) {
-            testAllPings()
-        }
-        listHeader.addView(serversHeaderTv)
-        listHeader.addView(pingBtn)
-        root.addView(listHeader)
-        root.addView(vSpacer(dp(12)))
-
-        serverListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        root.addView(serverListContainer)
-
-        rootScroll.addView(root)
-        setContentView(rootScroll)
-    }
-
-    private fun applyTexts(sub: GlorySubInfo) {
-        val isFa = GlorySessionPrefs.isPersian(this)
-        rootScroll.layoutDirection = if (isFa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        brandTitleTv.text = "⚡ ${sub.brandName.ifBlank { "GLORY VPN" }}"
-        langBtn.text = if (isFa) "EN" else "FA"
-        logsBtn.text = if (isFa) "لاگ" else "Logs"
-        refreshBtn.text = if (isFa) "آپدیت" else "Sync"
-        logoutBtn.text = if (isFa) "خروج" else "Exit"
-        userTitleTv.text = if (isFa) "مشترک: ${sub.username}" else "Subscriber: ${sub.username}"
-
-        val daysStr = if (sub.daysLeft >= 999 || sub.expireAt <= 0L) {
-            if (isFa) "نامحدود" else "Unlimited"
-        } else {
-            if (isFa) "${sub.daysLeft} روز باقی‌مانده" else "${sub.daysLeft} days left"
-        }
-        daysValueTv.text = daysStr
-
-        val usedGb = sub.usedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-        val totalFmt = if (sub.totalGB % 1.0 == 0.0) sub.totalGB.toInt().toString() else String.format(Locale.US, "%.1f", sub.totalGB)
-        quotaValueTv.text = String.format(Locale.US, "%.1f / %s GB", usedGb, totalFmt)
-
-        serversHeaderTv.text = if (isFa) "سرورهای اشتراک (${servers.size})" else "Servers (${servers.size})"
-        pingBtn.text = if (isFa) "تست پینگ" else "Ping"
-        updateConnectionUi()
-    }
-
-    private fun updateConnectionUi() {
-        val isFa = GlorySessionPrefs.isPersian(this)
-        val accent = when {
-            isConnected -> emeraldAccent
-            isConnecting -> amberAccent
-            else -> cyanAccent
-        }
-        powerBtn.setTextColor(accent)
-        powerBtn.background = circleDrawable(
-            when {
-                isConnected -> Color.parseColor("#093026")
-                isConnecting -> Color.parseColor("#36260A")
-                else -> Color.parseColor("#0B1220")
-            },
-            accent,
-            dp(3)
-        )
-        statusTv.setTextColor(if (isConnected) emeraldAccent else if (isConnecting) amberAccent else textPrimary)
-        statusTv.text = when {
-            isConnected -> if (isFa) "متصل و ایمن" else "Connected & Protected"
-            isConnecting -> if (isFa) "در حال اتصال به هسته Xray..." else "Connecting Xray core..."
-            else -> if (isFa) "آماده اتصال" else "Ready to Connect"
-        }
-
-        updateTimerLine()
-
-        val selectedGuid = GlorySubscriptionBridge.getSelectedServerGuid()
-        val selected = servers.firstOrNull { it.guid == selectedGuid } ?: servers.firstOrNull()
-        activeServerTv.text = selected?.remark ?: if (isFa) "سروری انتخاب نشده" else "No server selected"
-    }
-
-    private fun updateTimerLine() {
-        val isFa = GlorySessionPrefs.isPersian(this)
-        if (isConnected && connectedSinceMs > 0L) {
-            val secs = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
-            val h = secs / 3600
-            val m = (secs % 3600) / 60
-            val s = secs % 60
-            val clock = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
-            val delayPart = realTunnelDelayText?.let { "  •  $it" } ?: if (isFa) "  •  لمس برای تست واقعی" else "  •  Tap to test"
-            timerDelayTv.text = "$clock$delayPart"
-            timerDelayTv.setTextColor(emeraldAccent)
-        } else if (isConnecting) {
-            timerDelayTv.text = if (isFa) "لطفاً صبر کنید..." else "Please wait..."
-            timerDelayTv.setTextColor(amberAccent)
-        } else {
-            timerDelayTv.text = if (isFa) "برای اتصال لمس کنید" else "Tap power button to connect"
-            timerDelayTv.setTextColor(textMuted)
+    private fun reloadServersAndAutoPing() {
+        val loaded = GlorySubscriptionBridge.listServers()
+        servers = loaded
+        selectedGuid = GlorySubscriptionBridge.getSelectedServerGuid() ?: loaded.firstOrNull()?.guid
+        if (loaded.isNotEmpty()) {
+            runConcurrentPingAndSort(autoSelectBest = autoBestServer)
         }
     }
 
-    private fun showCoreError(reason: String) {
-        lastCoreError = reason
-        val isFa = GlorySessionPrefs.isPersian(this)
-        val hint = if (isFa) " (برای مشاهده لاگ کامل لمس کنید)" else " (Tap to view full logs)"
-        errorBannerTv.text = "⚠️ $reason$hint"
-        errorBannerTv.visibility = View.VISIBLE
-    }
-
-    private fun clearCoreError() {
-        lastCoreError = null
-        errorBannerTv.visibility = View.GONE
-    }
-
-    private fun reloadFromV2rayStore() {
-        servers = GlorySubscriptionBridge.listServers().toMutableList()
-        renderServerList()
-        updateConnectionUi()
-    }
-
-    private fun renderServerList() {
-        serverListContainer.removeAllViews()
-        val isFa = GlorySessionPrefs.isPersian(this)
-        val selectedGuid = GlorySubscriptionBridge.getSelectedServerGuid()
-
-        if (servers.isEmpty()) {
-            val emptyTv = TextView(this).apply {
-                text = if (isFa) "سروری یافت نشد. روی «آپدیت» بزنید." else "No servers found. Tap Sync."
-                setTextColor(textMuted)
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(24), dp(16), dp(24))
-                background = roundedDrawable(cardSurface, borderColor, dp(16))
-            }
-            serverListContainer.addView(emptyTv)
+    private fun runConcurrentPingAndSort(autoSelectBest: Boolean, onComplete: (() -> Unit)? = null) {
+        val snapshot = servers
+        if (snapshot.isEmpty()) {
+            onComplete?.invoke()
             return
         }
+        val gen = pingGeneration.incrementAndGet()
+        isTestingPings = true
+        servers = snapshot.map { it.copy(isTestingPing = true) }
+        GloryDiagnosticsLog.log("PING", "Auto-pinging ${snapshot.size} servers concurrently...", GloryLogLevel.INFO)
 
-        for (node in servers) {
-            val isSelected = node.guid == selectedGuid
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(60)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                background = roundedDrawable(
-                    if (isSelected) Color.parseColor("#0C2B42") else cardSurface,
-                    if (isSelected) cyanAccent else borderColor,
-                    dp(16)
-                )
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-                setOnClickListener {
-                    GlorySubscriptionBridge.selectServer(node.guid)
-                    renderServerList()
-                    if (isConnected) {
-                        isRestarting = true
-                        isConnecting = true
-                        clearCoreError()
-                        mainHandler.removeCallbacks(connectTimeoutWatchdog)
-                        mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
-                        GlorySubscriptionBridge.restartV2Ray(this@GloryDashboardActivity)
+        val remaining = AtomicInteger(snapshot.size)
+        val results = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+        for (node in snapshot) {
+            ioExecutor.execute {
+                val ping = GloryCloudflareClient.measureTcpPing(node.host, node.port)
+                results[node.guid] = ping
+                val left = remaining.decrementAndGet()
+                if (left == 0 && pingGeneration.get() == gen) {
+                    val updated = snapshot.map { n ->
+                        n.copy(pingMs = results[n.guid] ?: -1, isTestingPing = false)
                     }
-                    updateConnectionUi()
+                    val sorted = GlorySubscriptionBridge.sortNodesByPing(updated)
+                    val fastest = sorted.firstOrNull { (it.pingMs ?: -1) > 0 }
+                    runOnUiThread {
+                        servers = sorted
+                        isTestingPings = false
+                        if (autoSelectBest && fastest != null) {
+                            selectedGuid = fastest.guid
+                            GlorySubscriptionBridge.selectServer(fastest.guid)
+                            GloryDiagnosticsLog.log(
+                                "PING",
+                                "Sorted ascending. Fastest: ${fastest.remark} (${fastest.pingMs} ms)",
+                                GloryLogLevel.SUCCESS
+                            )
+                        } else {
+                            GloryDiagnosticsLog.log("PING", "Ping sweep finished & sorted ascending", GloryLogLevel.INFO)
+                        }
+                        onComplete?.invoke()
+                    }
                 }
             }
-
-            val leftCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-
-            val nameTv = TextView(this).apply {
-                text = node.remark
-                setTextColor(textPrimary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            }
-
-            val metaParts = buildList {
-                add(node.protocol)
-                if (node.transport.isNotBlank()) add(node.transport)
-                add("${node.port}")
-            }.joinToString(" • ")
-
-            val protoTv = TextView(this).apply {
-                text = metaParts
-                setTextColor(textMuted)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                typeface = Typeface.MONOSPACE
-            }
-
-            leftCol.addView(nameTv)
-            leftCol.addView(protoTv)
-
-            val pingTv = TextView(this).apply {
-                val p = node.pingMs
-                text = when {
-                    p == null -> "-- ms"
-                    p < 0 -> if (isFa) "ناموفق" else "Timeout"
-                    else -> "$p ms"
-                }
-                val pColor = when {
-                    p == null -> textMuted
-                    p < 0 -> crimsonAccent
-                    p < 180 -> emeraldAccent
-                    p < 450 -> amberAccent
-                    else -> crimsonAccent
-                }
-                setTextColor(pColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                typeface = Typeface.MONOSPACE
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = roundedDrawable(tileSurface, borderColor, dp(10))
-            }
-
-            row.addView(leftCol)
-            row.addView(pingTv)
-            serverListContainer.addView(row)
         }
+    }
+
+    private fun pingSingleServer(guid: String) {
+        val target = servers.firstOrNull { it.guid == guid } ?: return
+        servers = servers.map { if (it.guid == guid) it.copy(isTestingPing = true) else it }
+        ioExecutor.execute {
+            val ping = GloryCloudflareClient.measureTcpPing(target.host, target.port)
+            runOnUiThread {
+                val updated = servers.map { if (it.guid == guid) it.copy(pingMs = ping, isTestingPing = false) else it }
+                servers = GlorySubscriptionBridge.sortNodesByPing(updated)
+            }
+        }
+    }
+
+    private fun onSelectManualServer(guid: String) {
+        autoBestServer = false
+        GlorySessionPrefs.setAutoBestServer(this, false)
+        selectedGuid = guid
+        GlorySubscriptionBridge.selectServer(guid)
+        if (isConnected) {
+            triggerDaemonRestart()
+        }
+    }
+
+    private fun connectToBestServer() {
+        autoBestServer = true
+        GlorySessionPrefs.setAutoBestServer(this, true)
+        val fastest = servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+        if (fastest != null) {
+            selectedGuid = fastest.guid
+            GlorySubscriptionBridge.selectServer(fastest.guid)
+            GloryDiagnosticsLog.log("BEST", "Connecting to fastest: ${fastest.remark} (${fastest.pingMs} ms)", GloryLogLevel.SUCCESS)
+            if (isConnected) {
+                triggerDaemonRestart()
+            } else {
+                startConnectFlow()
+            }
+        } else {
+            runConcurrentPingAndSort(autoSelectBest = true) {
+                val found = servers.firstOrNull { (it.pingMs ?: -1) > 0 } ?: servers.firstOrNull()
+                if (found != null) {
+                    selectedGuid = found.guid
+                    GlorySubscriptionBridge.selectServer(found.guid)
+                    if (isConnected) triggerDaemonRestart() else startConnectFlow()
+                }
+            }
+        }
+    }
+
+    private fun triggerDaemonRestart() {
+        isRestarting = true
+        isConnecting = true
+        coreErrorBanner = null
+        mainHandler.removeCallbacks(connectTimeoutWatchdog)
+        mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
+        GlorySubscriptionBridge.restartV2Ray(this)
     }
 
     private fun toggleConnection() {
@@ -722,28 +635,38 @@ class GloryDashboardActivity : AppCompatActivity() {
             GlorySubscriptionBridge.stopV2Ray(this)
             isConnected = false
             connectedSinceMs = 0L
+            elapsedSeconds = 0L
             realTunnelDelayText = null
-            updateConnectionUi()
             return
         }
+        startConnectFlow()
+    }
 
+    private fun startConnectFlow() {
         if (servers.isEmpty()) {
-            val isFa = GlorySessionPrefs.isPersian(this)
             Toast.makeText(
                 this,
-                if (isFa) "ابتدا لیست سرورها را آپدیت کنید" else "Sync servers first",
+                if (isPersian) "ابتدا لیست سرورها را آپدیت کنید" else "Sync servers first",
                 Toast.LENGTH_SHORT
             ).show()
             return
         }
 
-        if (GlorySubscriptionBridge.getSelectedServerGuid().isNullOrBlank()) {
-            GlorySubscriptionBridge.selectServer(servers.first().guid)
+        if (autoBestServer) {
+            val fastest = servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+            if (fastest != null) {
+                selectedGuid = fastest.guid
+                GlorySubscriptionBridge.selectServer(fastest.guid)
+            }
+        }
+        if (selectedGuid.isNullOrBlank()) {
+            val first = servers.first().guid
+            selectedGuid = first
+            GlorySubscriptionBridge.selectServer(first)
         }
 
-        clearCoreError()
+        coreErrorBanner = null
         isConnecting = true
-        updateConnectionUi()
 
         if (!GlorySubscriptionBridge.isVpnMode()) {
             startTunnelNow()
@@ -752,7 +675,7 @@ class GloryDashboardActivity : AppCompatActivity() {
 
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
-            GloryDiagnosticsLog.log("PERM", "Launching system VpnService.prepare dialog")
+            GloryDiagnosticsLog.log("PERM", "Launching system VpnService.prepare dialog", GloryLogLevel.INFO)
             vpnPermissionLauncher.launch(prepare)
         } else {
             startTunnelNow()
@@ -762,125 +685,54 @@ class GloryDashboardActivity : AppCompatActivity() {
     private fun startTunnelNow() {
         mainHandler.removeCallbacks(connectTimeoutWatchdog)
         mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
-
-        executor.execute {
+        ioExecutor.execute {
             GlorySubscriptionBridge.ensureAssetsInitialized(this)
             runOnUiThread {
                 val started = GlorySubscriptionBridge.startV2Ray(this)
                 if (!started) {
                     mainHandler.removeCallbacks(connectTimeoutWatchdog)
                     isConnecting = false
-                    showCoreError("Failed to start Xray service")
-                    updateConnectionUi()
+                    coreErrorBanner = if (isPersian) "شروع هسته Xray ناموفق بود" else "Failed to start Xray service"
                 }
             }
         }
-    }
-
-    private fun openDiagnosticsDialog() {
-        val isFa = GlorySessionPrefs.isPersian(this)
-        val loadingDialog = AlertDialog.Builder(this)
-            .setTitle(if (isFa) "لاگ و عیب‌یابی اتصال" else "Connection Logs & Diagnostics")
-            .setMessage(if (isFa) "در حال جمع‌آوری لاگ‌ها..." else "Collecting diagnostics...")
-            .create()
-        loadingDialog.show()
-
-        executor.execute {
-            val report = GloryDiagnosticsLog.collectFullReport(this)
-            runOnUiThread {
-                loadingDialog.dismiss()
-                val logView = TextView(this).apply {
-                    text = report
-                    setTextColor(textPrimary)
-                    setBackgroundColor(bgObsidian)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    typeface = Typeface.MONOSPACE
-                    setPadding(dp(14), dp(14), dp(14), dp(14))
-                    setTextIsSelectable(true)
-                }
-                val scroll = ScrollView(this).apply {
-                    addView(logView)
-                }
-                AlertDialog.Builder(this)
-                    .setTitle(if (isFa) "لاگ زنده اتصال (Xray / TUN)" else "Live Connection Logs (Xray / TUN)")
-                    .setView(scroll)
-                    .setPositiveButton(if (isFa) "کپی لاگ" else "Copy Logs") { _, _ ->
-                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("GloryVPN Logs", report))
-                        Toast.makeText(
-                            this,
-                            if (isFa) "لاگ کامل کپی شد" else "Logs copied to clipboard",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    .setNeutralButton(if (isFa) "لاگ کامل Xray / تنظیمات" else "Xray Logcat / Core Settings") { _, _ ->
-                        showAdvancedCoreToolsDialog()
-                    }
-                    .setNegativeButton(if (isFa) "بستن" else "Close", null)
-                    .show()
-            }
-        }
-    }
-
-    private fun showAdvancedCoreToolsDialog() {
-        val isFa = GlorySessionPrefs.isPersian(this)
-        val items = arrayOf(
-            if (isFa) "مشاهده Logcat زنده هسته v2rayNG" else "Open v2rayNG Live Logcat",
-            if (isFa) "تنظیمات هسته (مسیریابی / DNS / TUN)" else "Core Settings (Routing / DNS / TUN)",
-            if (isFa) "پاک کردن حافظه لاگ" else "Clear App Event Logs"
-        )
-        AlertDialog.Builder(this)
-            .setTitle(if (isFa) "ابزارهای هسته v2rayNG" else "v2rayNG Core Tools")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> startActivity(Intent(this, LogcatActivity::class.java))
-                    1 -> startActivity(Intent(this, SettingsActivity::class.java))
-                    2 -> {
-                        GloryDiagnosticsLog.clear()
-                        Toast.makeText(this, if (isFa) "لاگ پاک شد" else "Cleared", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            .show()
     }
 
     private fun refreshFromCloudflare() {
-        val sub = GlorySessionPrefs.load(this) ?: return
-        val isFa = GlorySessionPrefs.isPersian(this)
-        refreshBtn.isEnabled = false
-        val parts = GloryPanelParts(sub.panelOrigin, sub.token, sub.subUrl)
+        val currentSub = subInfo ?: return
+        if (isRefreshing) return
+        isRefreshing = true
+        val parts = GloryPanelParts(currentSub.panelOrigin, currentSub.token, currentSub.subUrl)
 
-        executor.execute {
+        ioExecutor.execute {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
                     GlorySessionPrefs.save(this, res.info)
                     GlorySubscriptionBridge.importAndSyncSubscription(this, res.info)
                     runOnUiThread {
-                        refreshBtn.isEnabled = true
-                        reloadFromV2rayStore()
-                        applyTexts(res.info)
+                        isRefreshing = false
+                        subInfo = res.info
+                        reloadServersAndAutoPing()
                         Toast.makeText(
                             this,
-                            if (isFa) "اشتراک و سرورها بروزرسانی شد" else "Subscription synced",
+                            if (isPersian) "اشتراک و سرورها بروزرسانی شد" else "Subscription synced",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
                 }
-
                 is GloryCheckResult.Rejected -> {
                     GlorySubscriptionBridge.clearAllGloryData(this)
                     runOnUiThread {
-                        refreshBtn.isEnabled = true
+                        isRefreshing = false
                         returnToLogin(res.reason)
                     }
                 }
-
                 is GloryCheckResult.NetworkError -> {
                     runOnUiThread {
-                        refreshBtn.isEnabled = true
+                        isRefreshing = false
                         Toast.makeText(
                             this,
-                            if (isFa) "خطا در اتصال به پنل کلادفلر" else "Cloudflare sync failed",
+                            if (isPersian) "خطا در اتصال به پنل کلادفلر" else "Cloudflare sync failed",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -889,33 +741,10 @@ class GloryDashboardActivity : AppCompatActivity() {
         }
     }
 
-    private fun testAllPings() {
-        if (servers.isEmpty()) return
-        pingBtn.isEnabled = false
-        val snapshot = servers.toList()
-        executor.execute {
-            for (node in snapshot) {
-                node.pingMs = GloryCloudflareClient.measureTcpPing(node.host, node.port)
-                runOnUiThread { renderServerList() }
-            }
-            runOnUiThread { pingBtn.isEnabled = true }
-        }
-    }
-
-    private fun confirmLogout() {
-        val isFa = GlorySessionPrefs.isPersian(this)
-        AlertDialog.Builder(this)
-            .setTitle(if (isFa) "خروج از اشتراک" else "Sign Out")
-            .setMessage(
-                if (isFa) "آیا می‌خواهید از اشتراک فعلی خارج شوید؟"
-                else "Disconnect and remove saved subscription?"
-            )
-            .setPositiveButton(if (isFa) "خروج" else "Sign Out") { _, _ ->
-                GlorySubscriptionBridge.clearAllGloryData(this)
-                returnToLogin(null)
-            }
-            .setNegativeButton(if (isFa) "انصراف" else "Cancel", null)
-            .show()
+    private fun copyText(label: String, text: String, toastMsg: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
     }
 
     private fun returnToLogin(reason: String?) {
@@ -928,56 +757,681 @@ class GloryDashboardActivity : AppCompatActivity() {
         startActivity(intent)
         finish()
     }
+}
 
-    private fun smallActionBtn(color: Int, bg: Int, stroke: Int, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            setTextColor(color)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            isAllCaps = false
-            minimumHeight = dp(48)
-            minimumWidth = dp(48)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = roundedDrawable(bg, stroke, dp(12))
-            setOnClickListener { onClick() }
+@Composable
+private fun GloryHomeScaffold(
+    isPersian: Boolean,
+    sub: GlorySubInfo,
+    servers: List<GloryV2rayNode>,
+    selectedGuid: String?,
+    autoBestServer: Boolean,
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    isRefreshing: Boolean,
+    isTestingPings: Boolean,
+    elapsedSeconds: Long,
+    realDelayText: String?,
+    coreErrorBanner: String?,
+    splitEnabled: Boolean,
+    splitCount: Int,
+    hasLogErrors: Boolean,
+    onToggleConnection: () -> Unit,
+    onBestServerClick: () -> Unit,
+    onSelectServer: (String) -> Unit,
+    onTestAllPings: () -> Unit,
+    onTestSinglePing: (String) -> Unit,
+    onRequestRealDelay: () -> Unit,
+    onRefreshSub: () -> Unit,
+    onCopySubLink: () -> Unit,
+    onOpenLogs: () -> Unit,
+    onOpenSplitTunneling: () -> Unit,
+    onOpenCoreSettings: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onToggleLanguage: () -> Unit,
+    onRequestLogout: () -> Unit,
+    onDismissError: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val fastestServer = remember(servers) { servers.firstOrNull { (it.pingMs ?: -1) > 0 } }
+    val selectedNode = remember(servers, selectedGuid) { servers.firstOrNull { it.guid == selectedGuid } ?: servers.firstOrNull() }
+
+    val spinAnim = rememberInfiniteTransition(label = "sync_spin")
+    val spinAngle by spinAnim.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+        label = "angle"
+    )
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            GloryProductionDrawer(
+                isPersian = isPersian,
+                sub = sub,
+                splitEnabled = splitEnabled,
+                splitCount = splitCount,
+                hasLogErrors = hasLogErrors,
+                onCopySubLink = {
+                    onCopySubLink()
+                    scope.launch { drawerState.close() }
+                },
+                onOpenSplitTunneling = {
+                    scope.launch { drawerState.close() }
+                    onOpenSplitTunneling()
+                },
+                onOpenLogs = {
+                    scope.launch { drawerState.close() }
+                    onOpenLogs()
+                },
+                onOpenCoreSettings = {
+                    scope.launch { drawerState.close() }
+                    onOpenCoreSettings()
+                },
+                onToggleTheme = onToggleTheme,
+                onToggleLanguage = onToggleLanguage,
+                onRequestLogout = {
+                    scope.launch { drawerState.close() }
+                    onRequestLogout()
+                }
+            )
+        }
+    ) {
+        Scaffold(
+            containerColor = palette.background,
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 600.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Top Bar
+                    item(key = "top_bar") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.card,
+                                    border = BorderStroke(1.dp, palette.border)
+                                ) {
+                                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                        Icon(imageVector = GloryIcons.Menu, contentDescription = "Menu", tint = palette.textPrimary, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = sub.brandName.ifBlank { "GLORY VPN" },
+                                        fontFamily = GlorySpaceGroteskFont,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        letterSpacing = 1.2.sp,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isPersian) "مشترک: ${sub.username}" else "Plan: ${sub.username}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.emerald,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.card,
+                                    border = BorderStroke(1.dp, palette.border)
+                                ) {
+                                    IconButton(onClick = onToggleTheme) {
+                                        Icon(
+                                            imageVector = if (palette.isDark) GloryIcons.Sun else GloryIcons.Moon,
+                                            contentDescription = "Theme",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = palette.card,
+                                    border = BorderStroke(1.dp, palette.border)
+                                ) {
+                                    IconButton(onClick = onRefreshSub, enabled = !isRefreshing) {
+                                        Icon(
+                                            imageVector = GloryIcons.Refresh,
+                                            contentDescription = "Sync",
+                                            tint = if (isRefreshing) palette.accent else palette.textPrimary,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .rotate(if (isRefreshing) spinAngle else 0f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Core error banner (tappable -> opens Logs)
+                    item(key = "error_banner") {
+                        AnimatedVisibility(visible = !coreErrorBanner.isNullOrBlank(), enter = fadeIn(), exit = fadeOut()) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onOpenLogs),
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.crimsonContainer,
+                                border = BorderStroke(1.dp, palette.crimson.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "⚠️ ${coreErrorBanner.orEmpty()}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = onDismissError) {
+                                        Icon(imageVector = GloryIcons.Close, contentDescription = "Close", tint = palette.crimson, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Hero Glowing Connect Orb
+                    item(key = "hero_orb") {
+                        ProdHeroConnectOrb(
+                            isPersian = isPersian,
+                            isConnected = isConnected,
+                            isConnecting = isConnecting,
+                            elapsedSeconds = elapsedSeconds,
+                            realDelayText = realDelayText,
+                            selectedNode = selectedNode,
+                            autoBestActive = autoBestServer,
+                            onToggle = onToggleConnection,
+                            onTestDelay = onRequestRealDelay
+                        )
+                    }
+
+                    // Smart Best Server Card
+                    item(key = "best_server") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(onClick = onBestServerClick),
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (autoBestServer) palette.accentContainer else palette.card,
+                            border = BorderStroke(
+                                if (autoBestServer) 1.5.dp else 1.dp,
+                                if (autoBestServer) palette.accent else palette.border
+                            ),
+                            shadowElevation = if (palette.isDark) 0.dp else 3.dp
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(palette.accent.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(imageVector = GloryIcons.Sparkle, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = if (isPersian) "اتصال هوشمند به بهترین سرور" else "Smart Connect (Best Server)",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            text = if (fastestServer != null) {
+                                                "${fastestServer.remark} • ${fastestServer.pingMs} ms"
+                                            } else {
+                                                if (isPersian) "انتخاب خودکار کم‌ترین پینگ" else "Auto-picks lowest latency server"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (fastestServer != null) palette.emerald else palette.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Surface(shape = RoundedCornerShape(10.dp), color = palette.accent) {
+                                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                        if (isTestingPings && fastestServer == null) {
+                                            CircularProgressIndicator(color = palette.onAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Text(
+                                                text = if (isPersian) "بهترین سرور" else "Best Server",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = palette.onAccent
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Servers Header
+                    item(key = "servers_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(imageVector = GloryIcons.Server, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
+                                    Text(
+                                        text = if (isPersian) "سرورهای اشتراک" else "Servers",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.textPrimary
+                                    )
+                                    Surface(shape = RoundedCornerShape(50), color = palette.elevated) {
+                                        Text(
+                                            text = servers.size.toString(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (isPersian) "مرتب‌شده بر اساس کم‌ترین پینگ" else "Sorted by lowest latency",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSubtle
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onTestAllPings,
+                                enabled = servers.isNotEmpty() && !isTestingPings,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = palette.card,
+                                    contentColor = palette.accent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                if (isTestingPings) {
+                                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                                } else {
+                                    Icon(imageVector = GloryIcons.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isTestingPings) {
+                                        if (isPersian) "در حال پینگ..." else "Pinging..."
+                                    } else {
+                                        if (isPersian) "تست پینگ" else "Ping All"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+
+                    // Server list
+                    if (servers.isEmpty()) {
+                        item(key = "empty") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                color = palette.card,
+                                border = BorderStroke(1.dp, palette.border)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (isPersian) "سروری یافت نشد. روی بروزرسانی بزنید." else "No servers found. Tap Sync.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textMuted,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Button(
+                                        onClick = onRefreshSub,
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+                                    ) {
+                                        Text(if (isPersian) "بروزرسانی" else "Sync Now")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        itemsIndexed(servers, key = { _, n -> n.guid }) { idx, node ->
+                            val isSelected = node.guid == selectedNode?.guid
+                            val isFastest = idx == 0 && (node.pingMs ?: -1) > 0
+                            ProdServerCard(
+                                isPersian = isPersian,
+                                node = node,
+                                isSelected = isSelected,
+                                isFastest = isFastest,
+                                onSelect = { onSelectServer(node.guid) },
+                                onPingClick = { onTestSinglePing(node.guid) }
+                            )
+                        }
+                    }
+
+                    item(key = "bottom_pad") { Spacer(modifier = Modifier.height(16.dp)) }
+                }
+            }
         }
     }
+}
 
-    private fun statTile(accent: Int): TextView {
-        return TextView(this).apply {
-            setTextColor(accent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(14), dp(12), dp(14))
-            background = roundedDrawable(tileSurface, borderColor, dp(14))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+@Composable
+private fun ProdHeroConnectOrb(
+    isPersian: Boolean,
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    elapsedSeconds: Long,
+    realDelayText: String?,
+    selectedNode: GloryV2rayNode?,
+    autoBestActive: Boolean,
+    onToggle: () -> Unit,
+    onTestDelay: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    val accent by animateColorAsState(
+        targetValue = when {
+            isConnected -> palette.emerald
+            isConnecting -> palette.amber
+            else -> palette.accent
+        },
+        animationSpec = tween(350),
+        label = "orb_color"
+    )
+    val pulseTransition = rememberInfiniteTransition(label = "pulse")
+    val pulse by pulseTransition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            tween(if (isConnecting) 750 else 1800, easing = FastOutSlowInEasing),
+            RepeatMode.Reverse
+        ),
+        label = "pulse_val"
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(modifier = Modifier.size(206.dp), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val radius = (size.minDimension / 2f) * if (isConnected || isConnecting) pulse else 0.94f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(accent.copy(alpha = if (isConnected) 0.28f else 0.14f), Color.Transparent),
+                        radius = radius
+                    ),
+                    radius = radius
+                )
+                drawCircle(
+                    color = accent.copy(alpha = if (isConnected || isConnecting) 0.45f else 0.20f),
+                    radius = size.minDimension * 0.42f,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .size(142.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onToggle),
+                shape = CircleShape,
+                color = palette.card,
+                border = BorderStroke(2.5.dp, Brush.linearGradient(listOf(accent, accent.copy(alpha = 0.35f)))),
+                shadowElevation = if (palette.isDark) 12.dp else 8.dp
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.radialGradient(listOf(accent.copy(alpha = if (isConnected) 0.22f else 0.10f), palette.card))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isConnecting) {
+                        CircularProgressIndicator(color = accent, strokeWidth = 3.5.dp, modifier = Modifier.size(46.dp))
+                    } else {
+                        Icon(imageVector = GloryIcons.Power, contentDescription = "Power", tint = accent, modifier = Modifier.size(54.dp))
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Text(
+            text = when {
+                isConnected -> if (isPersian) "متصل و ایمن" else "Connected & Protected"
+                isConnecting -> if (isPersian) "در حال اتصال به هسته Xray..." else "Connecting Xray core..."
+                else -> if (isPersian) "آماده اتصال" else "Ready to Connect"
+            },
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            color = if (isConnected) palette.emerald else if (isConnecting) palette.amber else palette.textPrimary
+        )
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        if (isConnected) {
+            val h = elapsedSeconds / 3600
+            val m = (elapsedSeconds % 3600) / 60
+            val s = elapsedSeconds % 60
+            val clock = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+            val delayPart = realDelayText?.let { "  •  $it" } ?: if (isPersian) "  •  لمس برای تست تاخیر" else "  •  Tap to test"
+            Text(
+                text = "$clock$delayPart",
+                fontFamily = GloryMonoFont,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.emerald,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onTestDelay)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        } else {
+            Text(
+                text = if (isConnecting) {
+                    if (isPersian) "لطفاً صبر کنید..." else "Please wait..."
+                } else {
+                    if (isPersian) "برای اتصال لمس کنید" else "Tap to connect"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textMuted
+            )
+        }
+
+        if (selectedNode != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (autoBestActive) GloryIcons.Sparkle else GloryIcons.Bolt,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = selectedNode.remark,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
+}
 
-    private fun roundedDrawable(fillColor: Int, strokeColor: Int, radiusPx: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(fillColor)
-            setStroke(dp(1), strokeColor)
-            cornerRadius = radiusPx.toFloat()
+@Composable
+private fun ProdServerCard(
+    isPersian: Boolean,
+    node: GloryV2rayNode,
+    isSelected: Boolean,
+    isFastest: Boolean,
+    onSelect: () -> Unit,
+    onPingClick: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onSelect),
+        shape = RoundedCornerShape(18.dp),
+        color = if (isSelected) palette.accentContainer.copy(alpha = 0.65f) else palette.card,
+        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) palette.accent else palette.border),
+        shadowElevation = if (palette.isDark) 0.dp else 2.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(11.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.accent else palette.border)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = node.remark,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isSelected) {
+                            Icon(imageVector = GloryIcons.CheckCircle, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(shape = RoundedCornerShape(6.dp), color = palette.elevated) {
+                            Text(
+                                text = node.protocol,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (isFastest) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = palette.emeraldContainer) {
+                                Text(
+                                    text = if (isPersian) "سریع‌ترین" else "Fastest",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.emerald,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (node.transport.isNotBlank()) {
+                            Text(
+                                text = node.transport,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onPingClick),
+                shape = RoundedCornerShape(10.dp),
+                color = palette.elevated,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                    when {
+                        node.isTestingPing -> CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                        node.pingMs == null -> Text("-- ms", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                        node.pingMs < 0 -> Text(if (isPersian) "ناموفق" else "Timeout", style = MaterialTheme.typography.labelSmall, color = palette.crimson)
+                        else -> {
+                            val pingColor = when {
+                                node.pingMs < 180 -> palette.emerald
+                                node.pingMs < 450 -> palette.amber
+                                else -> palette.crimson
+                            }
+                            Text(
+                                text = "${node.pingMs} ms",
+                                fontFamily = GloryMonoFont,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = pingColor
+                            )
+                        }
+                    }
+                }
+            }
         }
-    }
-
-    private fun circleDrawable(fillColor: Int, strokeColor: Int, strokeWidthPx: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(fillColor)
-            setStroke(strokeWidthPx, strokeColor)
-        }
-    }
-
-    private fun vSpacer(h: Int): View = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, h) }
-    private fun hSpacer(w: Int): View = View(this).apply { layoutParams = LinearLayout.LayoutParams(w, 1) }
-
-    private fun dp(value: Int): Int {
-        return TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            value.toFloat(),
-            resources.displayMetrics
-        ).toInt()
     }
 }

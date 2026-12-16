@@ -33,7 +33,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -57,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -73,26 +74,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.strings.LocalGloryStrings
-import com.example.ui.theme.BorderHairline
-import com.example.ui.theme.CrimsonContainer
-import com.example.ui.theme.CrimsonError
-import com.example.ui.theme.CyanContainer
-import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import com.example.ui.theme.MutedSlateText
-import com.example.ui.theme.ObsidianVoid
-import com.example.ui.theme.SnowText
+import com.example.ui.theme.LocalGloryColors
 import com.example.ui.theme.SpaceGroteskFontFamily
-import com.example.ui.theme.SurfaceCard
-import com.example.ui.theme.SurfaceElevated
 
 @Composable
 fun SessionCheckingScreen() {
     val strings = LocalGloryStrings.current
+    val palette = LocalGloryColors.current
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianVoid)
+            .background(palette.background)
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center
     ) {
@@ -107,7 +100,7 @@ fun SessionCheckingScreen() {
                     .clip(RoundedCornerShape(24.dp))
                     .border(
                         width = 1.5.dp,
-                        brush = Brush.linearGradient(listOf(ElectricCyan, Color(0xFF10B981))),
+                        brush = Brush.linearGradient(listOf(palette.accent, palette.emerald)),
                         shape = RoundedCornerShape(24.dp)
                     ),
                 contentAlignment = Alignment.Center
@@ -125,17 +118,17 @@ fun SessionCheckingScreen() {
                 fontWeight = FontWeight.Bold,
                 fontSize = 22.sp,
                 letterSpacing = 2.sp,
-                color = SnowText
+                color = palette.textPrimary
             )
             CircularProgressIndicator(
-                color = ElectricCyan,
+                color = palette.accent,
                 strokeWidth = 2.5.dp,
                 modifier = Modifier.size(28.dp)
             )
             Text(
                 text = strings.checkingSavedSession,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MutedSlateText,
+                color = palette.textMuted,
                 textAlign = TextAlign.Center
             )
         }
@@ -147,31 +140,33 @@ fun LoginScreen(
     linkInput: String,
     isVerifying: Boolean,
     errorMessage: String?,
+    appVersionText: String,
     onLinkChanged: (String) -> Unit,
     onSubmit: () -> Unit,
-    onToggleLanguage: () -> Unit
+    onToggleLanguage: () -> Unit,
+    onToggleTheme: () -> Unit
 ) {
     val strings = LocalGloryStrings.current
+    val palette = LocalGloryColors.current
     val clipboard = LocalClipboardManager.current
     val scrollState = rememberScrollState()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianVoid)
+            .background(palette.background)
     ) {
-        // Atmospheric cyber network banner fading into obsidian void
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(270.dp)
+                .height(260.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_glory_banner_1797451479285),
                 contentDescription = stringResource(R.string.cd_login_banner),
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(0.45f),
+                    .alpha(if (palette.isDark) 0.42f else 0.16f),
                 contentScale = ContentScale.Crop
             )
             Box(
@@ -180,9 +175,9 @@ fun LoginScreen(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                ObsidianVoid.copy(alpha = 0.25f),
-                                ObsidianVoid.copy(alpha = 0.78f),
-                                ObsidianVoid
+                                palette.background.copy(alpha = 0.25f),
+                                palette.background.copy(alpha = 0.80f),
+                                palette.background
                             )
                         )
                     )
@@ -198,7 +193,7 @@ fun LoginScreen(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar with language switcher
+            // Top bar with theme + language switchers
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -214,7 +209,7 @@ fun LoginScreen(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(ElectricCyan)
+                            .background(palette.accent)
                     )
                     Text(
                         text = strings.appTitle,
@@ -222,47 +217,67 @@ fun LoginScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         letterSpacing = 1.8.sp,
-                        color = SnowText
+                        color = palette.textPrimary
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onToggleLanguage,
-                    modifier = Modifier.testTag("login_language_toggle"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, BorderHairline),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = SurfaceCard.copy(alpha = 0.75f),
-                        contentColor = SnowText
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Language,
-                        contentDescription = stringResource(R.string.cd_language_switch),
-                        modifier = Modifier.size(18.dp),
-                        tint = ElectricCyan
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = strings.languageToggleLabel,
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.card.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.border)
+                    ) {
+                        IconButton(
+                            onClick = onToggleTheme,
+                            modifier = Modifier.testTag("login_theme_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (palette.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                contentDescription = strings.appearanceLabel,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onToggleLanguage,
+                        modifier = Modifier.testTag("login_language_toggle"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = palette.card.copy(alpha = 0.85f),
+                            contentColor = palette.textPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = stringResource(R.string.cd_language_switch),
+                            modifier = Modifier.size(18.dp),
+                            tint = palette.accent
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.languageToggleLabel,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(26.dp))
 
-            // Glowing brand emblem
             Box(
                 modifier = Modifier
                     .size(92.dp)
                     .clip(RoundedCornerShape(26.dp))
                     .border(
                         width = 1.5.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(ElectricCyan, Color(0xFF10B981))
-                        ),
+                        brush = Brush.linearGradient(colors = listOf(palette.accent, palette.emerald)),
                         shape = RoundedCornerShape(26.dp)
                     ),
                 contentAlignment = Alignment.Center
@@ -275,13 +290,12 @@ fun LoginScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
-            // Pill badge
             Surface(
                 shape = RoundedCornerShape(50),
-                color = CyanContainer,
-                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.3f))
+                color = palette.accentContainer,
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -291,23 +305,23 @@ fun LoginScreen(
                     Icon(
                         imageVector = Icons.Outlined.Lock,
                         contentDescription = null,
-                        tint = ElectricCyan,
+                        tint = palette.accent,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
                         text = strings.loginBadge,
                         style = MaterialTheme.typography.labelMedium,
-                        color = ElectricCyan
+                        color = palette.accent
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Text(
                 text = strings.loginHeadline,
                 style = MaterialTheme.typography.headlineMedium,
-                color = SnowText,
+                color = palette.textPrimary,
                 textAlign = TextAlign.Center
             )
 
@@ -316,22 +330,21 @@ fun LoginScreen(
             Text(
                 text = strings.loginSubtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MutedSlateText,
+                color = palette.textMuted,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = 420.dp)
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
-            // Main authentication card
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp),
                 shape = RoundedCornerShape(24.dp),
-                color = SurfaceCard,
-                border = BorderStroke(1.dp, BorderHairline),
-                tonalElevation = 4.dp
+                color = palette.card,
+                border = BorderStroke(1.dp, palette.border),
+                shadowElevation = if (palette.isDark) 0.dp else 4.dp
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -345,7 +358,7 @@ fun LoginScreen(
                         Text(
                             text = strings.subLinkLabel,
                             style = MaterialTheme.typography.titleMedium,
-                            color = SnowText
+                            color = palette.textPrimary
                         )
 
                         OutlinedButton(
@@ -358,12 +371,12 @@ fun LoginScreen(
                             enabled = !isVerifying,
                             modifier = Modifier.testTag("paste_sub_link_button"),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, BorderHairline),
+                            border = BorderStroke(1.dp, palette.border),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = SurfaceElevated,
-                                contentColor = ElectricCyan
+                                containerColor = palette.elevated,
+                                contentColor = palette.accent
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentPaste,
@@ -378,7 +391,6 @@ fun LoginScreen(
                         }
                     }
 
-                    // Keep URL input explicitly LTR so URLs render cleanly even in Persian RTL
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         OutlinedTextField(
                             value = linkInput,
@@ -390,7 +402,7 @@ fun LoginScreen(
                                 .testTag("subscription_link_input"),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
-                                color = SnowText
+                                color = palette.textPrimary
                             ),
                             placeholder = {
                                 Text(
@@ -398,7 +410,7 @@ fun LoginScreen(
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontFamily = JetBrainsMonoFontFamily
                                     ),
-                                    color = MutedSlateText.copy(alpha = 0.6f),
+                                    color = palette.textSubtle,
                                     maxLines = 1
                                 )
                             },
@@ -406,7 +418,7 @@ fun LoginScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Link,
                                     contentDescription = null,
-                                    tint = ElectricCyan
+                                    tint = palette.accent
                                 )
                             },
                             trailingIcon = {
@@ -418,7 +430,7 @@ fun LoginScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(R.string.cd_clear_input),
-                                            tint = MutedSlateText,
+                                            tint = palette.textMuted,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -426,12 +438,12 @@ fun LoginScreen(
                             },
                             shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = ObsidianVoid,
-                                unfocusedContainerColor = ObsidianVoid,
-                                focusedBorderColor = ElectricCyan,
-                                unfocusedBorderColor = BorderHairline,
-                                cursorColor = ElectricCyan,
-                                errorBorderColor = CrimsonError
+                                focusedContainerColor = palette.background,
+                                unfocusedContainerColor = palette.background,
+                                focusedBorderColor = palette.accent,
+                                unfocusedBorderColor = palette.border,
+                                cursorColor = palette.accent,
+                                errorBorderColor = palette.crimson
                             ),
                             isError = errorMessage != null,
                             keyboardOptions = KeyboardOptions(
@@ -447,10 +459,9 @@ fun LoginScreen(
                     Text(
                         text = strings.subLinkHelper,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                        color = MutedSlateText
+                        color = palette.textMuted
                     )
 
-                    // Error message from validation or Cloudflare Worker 403 reason
                     AnimatedVisibility(
                         visible = !errorMessage.isNullOrBlank(),
                         enter = fadeIn() + slideInVertically(),
@@ -461,8 +472,8 @@ fun LoginScreen(
                                 .fillMaxWidth()
                                 .testTag("login_error_banner"),
                             shape = RoundedCornerShape(14.dp),
-                            color = CrimsonContainer,
-                            border = BorderStroke(1.dp, CrimsonError.copy(alpha = 0.45f))
+                            color = palette.crimsonContainer,
+                            border = BorderStroke(1.dp, palette.crimson.copy(alpha = 0.45f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
@@ -472,13 +483,13 @@ fun LoginScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.ErrorOutline,
                                     contentDescription = null,
-                                    tint = CrimsonError,
+                                    tint = palette.crimson,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
                                     text = errorMessage.orEmpty(),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = SnowText
+                                    color = palette.textPrimary
                                 )
                             }
                         }
@@ -493,15 +504,15 @@ fun LoginScreen(
                             .testTag("verify_subscription_button"),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyan,
-                            contentColor = ObsidianVoid,
-                            disabledContainerColor = ElectricCyan.copy(alpha = 0.45f),
-                            disabledContentColor = ObsidianVoid
+                            containerColor = palette.accent,
+                            contentColor = palette.onAccent,
+                            disabledContainerColor = palette.accent.copy(alpha = 0.45f),
+                            disabledContentColor = palette.onAccent
                         )
                     ) {
                         if (isVerifying) {
                             CircularProgressIndicator(
-                                color = ObsidianVoid,
+                                color = palette.onAccent,
                                 strokeWidth = 2.5.dp,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -526,14 +537,22 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             Text(
                 text = strings.strictPanelNotice,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                color = MutedSlateText.copy(alpha = 0.75f),
+                color = palette.textSubtle,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = 420.dp)
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "${strings.appVersionLabel}: $appVersionText",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSubtle
             )
 
             Spacer(modifier = Modifier.height(24.dp))

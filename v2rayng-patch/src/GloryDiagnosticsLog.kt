@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Build
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -11,60 +14,105 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+
+enum class GloryLogLevel {
+    INFO,
+    SUCCESS,
+    WARN,
+    ERROR
+}
+
+data class GloryLogEntry(
+    val id: Long,
+    val timestamp: String,
+    val tag: String,
+    val message: String,
+    val level: GloryLogLevel
+)
+
+data class GloryAssetHealth(
+    val geoipKb: Long,
+    val geositeKb: Long,
+    val geoipCnKb: Long,
+    val hevLibKb: Long,
+    val gojniLibKb: Long
+)
 
 /**
- * In-app diagnostic logger for Glory VPN (v2rayNG build).
- * Captures connection lifecycle events, Xray core errors (MSG_STATE_START_FAILURE),
- * geoip/geosite asset checks, and live Android logcat lines for troubleshooting.
+ * Real-time structured diagnostic logger for Glory VPN (v2rayNG build).
  */
 object GloryDiagnosticsLog {
 
     private const val MAX_LINES = 250
-    private val entries = CopyOnWriteArrayList<String>()
+    private val entries = CopyOnWriteArrayList<GloryLogEntry>()
+    private val idCounter = AtomicLong(1L)
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    fun log(tag: String, message: String) {
+    private val _entriesFlow = MutableStateFlow<List<GloryLogEntry>>(emptyList())
+    val entriesFlow: StateFlow<List<GloryLogEntry>> = _entriesFlow.asStateFlow()
+
+    fun log(tag: String, message: String, level: GloryLogLevel? = null) {
         val ts = synchronized(timeFmt) { timeFmt.format(Date()) }
-        val line = "[$ts][$tag] $message"
-        entries.add(line)
+        val resolvedLevel = level ?: when {
+            tag == "ERROR" || message.contains("fail", true) || message.contains("error", true) || message.contains("missing", true) ->
+                GloryLogLevel.ERROR
+            tag == "WARN" || message.contains("warn", true) || message.contains("timeout", true) ->
+                GloryLogLevel.WARN
+            message.contains("SUCCESS", true) || message.contains("OK", true) || message.contains("active", true) ->
+                GloryLogLevel.SUCCESS
+            else -> GloryLogLevel.INFO
+        }
+        val entry = GloryLogEntry(
+            id = idCounter.getAndIncrement(),
+            timestamp = ts,
+            tag = tag,
+            message = message,
+            level = resolvedLevel
+        )
+        entries.add(entry)
         while (entries.size > MAX_LINES) {
             entries.removeAt(0)
         }
+        _entriesFlow.value = entries.toList()
     }
 
     fun getAppLogs(): String {
-        return if (entries.isEmpty()) "(No events recorded yet)" else entries.joinToString("\n")
+        return if (entries.isEmpty()) "(No events recorded yet)"
+        else entries.joinToString("\n") { "[${it.timestamp}][${it.tag}] ${it.message}" }
     }
 
     fun clear() {
         entries.clear()
-        log("LOG", "Logs cleared")
+        _entriesFlow.value = emptyList()
+        log("LOG", "Logs cleared", GloryLogLevel.INFO)
+    }
+
+    fun inspectHealth(context: Context): GloryAssetHealth {
+        val assetDir = File(Utils.userAssetPath(context))
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        fun kb(file: File): Long = if (file.exists()) (file.length() / 1024L).coerceAtLeast(1L) else -1L
+        return GloryAssetHealth(
+            geoipKb = kb(File(assetDir, "geoip.dat")),
+            geositeKb = kb(File(assetDir, "geosite.dat")),
+            geoipCnKb = kb(File(assetDir, "geoip-only-cn-private.dat")),
+            hevLibKb = kb(File(nativeDir, "libhev-socks5-tunnel.so")),
+            gojniLibKb = kb(File(nativeDir, "libgojni.so"))
+        )
     }
 
     fun collectFullReport(context: Context): String {
+        val health = inspectHealth(context)
         val sb = StringBuilder()
         sb.appendLine("=== GLORY VPN DIAGNOSTICS ===")
         sb.appendLine("App: ${BuildConfig.APPLICATION_ID} v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         sb.appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString(",")}")
-
-        // Verify geo assets presence
-        val assetDir = File(Utils.userAssetPath(context))
-        val geoip = File(assetDir, "geoip.dat")
-        val geosite = File(assetDir, "geosite.dat")
-        val geoipCn = File(assetDir, "geoip-only-cn-private.dat")
-        sb.appendLine("AssetDir: ${assetDir.absolutePath}")
-        sb.appendLine("geoip.dat: ${if (geoip.exists()) "${geoip.length() / 1024} KB" else "MISSING!"}")
-        sb.appendLine("geosite.dat: ${if (geosite.exists()) "${geosite.length() / 1024} KB" else "MISSING!"}")
-        sb.appendLine("geoip-only-cn-private.dat: ${if (geoipCn.exists()) "${geoipCn.length() / 1024} KB" else "not present"}")
-
-        // Verify native libs presence
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val hevLib = File(nativeDir, "libhev-socks5-tunnel.so")
-        val gojniLib = File(nativeDir, "libgojni.so")
-        sb.appendLine("NativeLibDir: ${nativeDir.absolutePath}")
-        sb.appendLine("libhev-socks5-tunnel.so: ${if (hevLib.exists()) "${hevLib.length() / 1024} KB" else "MISSING!"}")
-        sb.appendLine("libgojni.so (Xray core): ${if (gojniLib.exists()) "${gojniLib.length() / 1024} KB" else "MISSING!"}")
+        sb.appendLine("geoip.dat: ${if (health.geoipKb > 0) "${health.geoipKb} KB" else "MISSING!"}")
+        sb.appendLine("geosite.dat: ${if (health.geositeKb > 0) "${health.geositeKb} KB" else "MISSING!"}")
+        sb.appendLine("geoip-only-cn-private.dat: ${if (health.geoipCnKb > 0) "${health.geoipCnKb} KB" else "not present"}")
+        sb.appendLine("libhev-socks5-tunnel.so: ${if (health.hevLibKb > 0) "${health.hevLibKb} KB" else "MISSING!"}")
+        sb.appendLine("libgojni.so (Xray core): ${if (health.gojniLibKb > 0) "${health.gojniLibKb} KB" else "MISSING!"}")
         sb.appendLine()
         sb.appendLine("--- APP EVENTS ---")
         sb.appendLine(getAppLogs())
@@ -74,7 +122,7 @@ object GloryDiagnosticsLog {
         return sb.toString()
     }
 
-    private fun readRecentLogcat(): String {
+    fun readRecentLogcat(): String {
         return try {
             val process = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "time", "-t", "120"))
             val filtered = mutableListOf<String>()

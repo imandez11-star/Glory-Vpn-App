@@ -8,6 +8,51 @@ enum class AppLanguage {
     EN
 }
 
+enum class AppThemeMode {
+    DARK,
+    LIGHT
+}
+
+enum class SplitTunnelMode {
+    /** Selected apps bypass VPN (direct connection). */
+    BYPASS_SELECTED,
+    /** Only selected apps use VPN; everything else goes direct. */
+    ALLOW_SELECTED
+}
+
+data class SplitTunnelConfig(
+    val enabled: Boolean = false,
+    val mode: SplitTunnelMode = SplitTunnelMode.BYPASS_SELECTED,
+    val selectedPackages: Set<String> = emptySet()
+)
+
+data class InstalledAppItem(
+    val packageName: String,
+    val appName: String,
+    val isSystemApp: Boolean
+)
+
+enum class LogLevel {
+    INFO,
+    SUCCESS,
+    WARN,
+    ERROR
+}
+
+data class AppLogEntry(
+    val id: Long,
+    val timestamp: String,
+    val tag: String,
+    val message: String,
+    val level: LogLevel = LogLevel.INFO
+)
+
+enum class DashboardDestination {
+    HOME,
+    LOGS,
+    SPLIT_TUNNELING
+}
+
 data class SubscriptionLinkParts(
     val origin: String,
     val token: String,
@@ -101,5 +146,8 @@ data class PersistedSession(
     val subscription: SubscriptionInfo?,
     val rawNodesPayload: String,
     val selectedServerId: String?,
-    val language: AppLanguage
+    val language: AppLanguage,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val autoBestServer: Boolean = true,
+    val splitTunnelConfig: SplitTunnelConfig = SplitTunnelConfig()
 )

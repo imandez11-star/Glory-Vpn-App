@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,15 +11,23 @@ import com.example.data.GloryRepository
 import com.example.data.SubscriptionLinkParser
 import com.example.data.VerificationResult
 import com.example.model.AppLanguage
+import com.example.model.AppLogEntry
+import com.example.model.AppThemeMode
 import com.example.model.AuthState
 import com.example.model.ConnectionState
+import com.example.model.DashboardDestination
+import com.example.model.InstalledAppItem
 import com.example.model.LinkParseResult
 import com.example.model.LinkValidationError
+import com.example.model.LogLevel
 import com.example.model.ServerNode
+import com.example.model.SplitTunnelConfig
+import com.example.model.SplitTunnelMode
 import com.example.model.SubscriptionInfo
 import com.example.model.SubscriptionLinkParts
 import com.example.ui.strings.stringsFor
 import com.example.vpn.GloryVpnService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -29,23 +38,39 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class GloryUiState(
     val language: AppLanguage = AppLanguage.FA,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val authState: AuthState = AuthState.CheckingSession,
+    val destination: DashboardDestination = DashboardDestination.HOME,
     val loginLinkInput: String = "https://sub.spotacc.ir/sub/2doD12KKCGOttprf",
     val subscription: SubscriptionInfo? = null,
     val servers: List<ServerNode> = emptyList(),
     val selectedServerId: String? = null,
+    val autoBestServer: Boolean = true,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val elapsedSeconds: Long = 0L,
     val isRefreshing: Boolean = false,
     val isTestingAllPings: Boolean = false,
     val bannerMessage: String? = null,
-    val isBannerError: Boolean = false
+    val isBannerError: Boolean = false,
+    val splitTunnelConfig: SplitTunnelConfig = SplitTunnelConfig(),
+    val installedApps: List<InstalledAppItem> = emptyList(),
+    val isLoadingApps: Boolean = false,
+    val logs: List<AppLogEntry> = emptyList(),
+    val appVersionText: String = "1.0.0"
 ) {
     val selectedServer: ServerNode?
         get() = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
+
+    val fastestServer: ServerNode?
+        get() = servers.filter { (it.pingMs ?: -1) > 0 }.minByOrNull { it.pingMs!! }
 }
 
 class GloryViewModel(application: Application) : AndroidViewModel(application) {
@@ -53,20 +78,62 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = GloryRepository()
     private val preferencesStore = GloryPreferencesStore(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(GloryUiState())
+    private val _uiState = MutableStateFlow(GloryUiState(appVersionText = resolveAppVersion(application)))
     val uiState: StateFlow<GloryUiState> = _uiState.asStateFlow()
 
     private var timerJob: Job? = null
+    private var pingAllJob: Job? = null
+    private val logIdCounter = AtomicLong(1L)
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     init {
+        appendLog("APP", "Glory VPN initialized (v${_uiState.value.appVersionText})", LogLevel.INFO)
         observeTunnelService()
         bootstrapSession()
+    }
+
+    private fun resolveAppVersion(app: Application): String {
+        return try {
+            val pInfo = app.packageManager.getPackageInfo(app.packageName, 0)
+            val vName = pInfo.versionName ?: "1.0"
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode else @Suppress("DEPRECATION") pInfo.versionCode.toLong()
+            "v$vName ($vCode)"
+        } catch (_: Exception) {
+            "v1.0 (1)"
+        }
+    }
+
+    fun appendLog(tag: String, message: String, level: LogLevel = LogLevel.INFO) {
+        val ts = synchronized(timeFormat) { timeFormat.format(Date()) }
+        val entry = AppLogEntry(
+            id = logIdCounter.getAndIncrement(),
+            timestamp = ts,
+            tag = tag,
+            message = message,
+            level = level
+        )
+        _uiState.update { state ->
+            state.copy(logs = (state.logs + entry).takeLast(250))
+        }
+    }
+
+    fun clearLogs() {
+        _uiState.update { it.copy(logs = emptyList()) }
+        appendLog("LOG", "Logs cleared", LogLevel.INFO)
+    }
+
+    fun navigateTo(destination: DashboardDestination) {
+        _uiState.update { it.copy(destination = destination) }
+        if (destination == DashboardDestination.SPLIT_TUNNELING && _uiState.value.installedApps.isEmpty()) {
+            loadInstalledApps()
+        }
     }
 
     private fun observeTunnelService() {
         viewModelScope.launch {
             GloryVpnService.activeTunnel.collect { tunnel ->
                 if (tunnel.isRunning) {
+                    appendLog("VPN", "Tunnel active -> ${tunnel.serverName}", LogLevel.SUCCESS)
                     _uiState.update {
                         it.copy(
                             connectionState = ConnectionState.Connected(
@@ -82,6 +149,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         if (current.connectionState is ConnectionState.Connected ||
                             current.connectionState is ConnectionState.Disconnecting
                         ) {
+                            appendLog("VPN", "Tunnel disconnected", LogLevel.INFO)
                             current.copy(
                                 connectionState = ConnectionState.Disconnected,
                                 elapsedSeconds = 0L
@@ -98,7 +166,14 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     private fun bootstrapSession() {
         viewModelScope.launch {
             val saved = preferencesStore.sessionFlow.first()
-            _uiState.update { it.copy(language = saved.language) }
+            _uiState.update {
+                it.copy(
+                    language = saved.language,
+                    themeMode = saved.themeMode,
+                    autoBestServer = saved.autoBestServer,
+                    splitTunnelConfig = saved.splitTunnelConfig
+                )
+            }
 
             val sub = saved.subscription
             if (sub == null) {
@@ -106,7 +181,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Re-validate stored subscription online against /api/app/check/{token}
+            appendLog("AUTH", "Verifying saved subscription for ${sub.username}...", LogLevel.INFO)
             val parts = SubscriptionLinkParts(
                 origin = sub.panelOrigin,
                 token = sub.token,
@@ -121,6 +196,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         rawNodesPayload = result.rawNodesPayload,
                         selectedServerId = chosenId
                     )
+                    appendLog("SUB", "Loaded ${result.nodes.size} servers from panel", LogLevel.SUCCESS)
                     _uiState.update {
                         it.copy(
                             authState = AuthState.Authenticated,
@@ -130,9 +206,12 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                             loginLinkInput = result.subscription.subUrl
                         )
                     }
+                    // Auto-ping all servers and sort ascending on launch
+                    testAllServerPings(autoSelectFastest = saved.autoBestServer)
                 }
 
                 is VerificationResult.Rejected -> {
+                    appendLog("AUTH", "Subscription rejected: ${result.reason}", LogLevel.ERROR)
                     stopVpnService()
                     preferencesStore.clearSession()
                     _uiState.update {
@@ -147,7 +226,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is VerificationResult.NetworkError -> {
-                    // Check local expiry before allowing cached offline entry
+                    appendLog("AUTH", "Network check failed: ${result.message}", LogLevel.WARN)
                     val now = System.currentTimeMillis()
                     val expiredLocally = sub.expireAt != null && sub.expireAt > 0L && now > sub.expireAt
                     if (expiredLocally) {
@@ -177,6 +256,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                                 isBannerError = true
                             )
                         }
+                        testAllServerPings(autoSelectFastest = saved.autoBestServer)
                     }
                 }
             }
@@ -209,15 +289,14 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
-            is LinkParseResult.Success -> {
-                verifyAndSignIn(parsed.parts)
-            }
+            is LinkParseResult.Success -> verifyAndSignIn(parsed.parts)
         }
     }
 
     private fun verifyAndSignIn(parts: SubscriptionLinkParts) {
         viewModelScope.launch {
             _uiState.update { it.copy(authState = AuthState.Verifying) }
+            appendLog("AUTH", "Checking subscription link...", LogLevel.INFO)
 
             when (val result = repository.verifyAndFetchSubscription(parts)) {
                 is VerificationResult.Valid -> {
@@ -227,9 +306,11 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         rawNodesPayload = result.rawNodesPayload,
                         selectedServerId = chosenId
                     )
+                    appendLog("AUTH", "Verified OK (${result.subscription.username}, ${result.nodes.size} nodes)", LogLevel.SUCCESS)
                     _uiState.update {
                         it.copy(
                             authState = AuthState.Authenticated,
+                            destination = DashboardDestination.HOME,
                             subscription = result.subscription,
                             servers = result.nodes,
                             selectedServerId = chosenId,
@@ -238,15 +319,18 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                             isBannerError = false
                         )
                     }
+                    testAllServerPings(autoSelectFastest = _uiState.value.autoBestServer)
                 }
 
                 is VerificationResult.Rejected -> {
+                    appendLog("AUTH", "Rejected: ${result.reason}", LogLevel.ERROR)
                     _uiState.update {
                         it.copy(authState = AuthState.LoggedOut(errorMessage = result.reason))
                     }
                 }
 
                 is VerificationResult.NetworkError -> {
+                    appendLog("AUTH", "Network error: ${result.message}", LogLevel.ERROR)
                     val strings = stringsFor(_uiState.value.language)
                     _uiState.update {
                         it.copy(
@@ -266,6 +350,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, bannerMessage = null) }
+            appendLog("SUB", "Syncing subscription from Cloudflare panel...", LogLevel.INFO)
             val parts = SubscriptionLinkParts(
                 origin = sub.panelOrigin,
                 token = sub.token,
@@ -283,6 +368,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         rawNodesPayload = result.rawNodesPayload,
                         selectedServerId = chosenId
                     )
+                    appendLog("SUB", "Synced ${result.nodes.size} servers", LogLevel.SUCCESS)
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
@@ -293,9 +379,11 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                             isBannerError = false
                         )
                     }
+                    testAllServerPings(autoSelectFastest = _uiState.value.autoBestServer)
                 }
 
                 is VerificationResult.Rejected -> {
+                    appendLog("SUB", "Subscription expired/revoked: ${result.reason}", LogLevel.ERROR)
                     stopVpnService()
                     preferencesStore.clearSession()
                     _uiState.update {
@@ -312,6 +400,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is VerificationResult.NetworkError -> {
+                    appendLog("SUB", "Sync failed: ${result.message}", LogLevel.ERROR)
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
@@ -327,49 +416,123 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     fun selectServer(serverId: String) {
         viewModelScope.launch {
             preferencesStore.saveSelectedServer(serverId)
+            preferencesStore.saveAutoBestServer(false)
             val wasConnected = _uiState.value.connectionState is ConnectionState.Connected
-            _uiState.update { it.copy(selectedServerId = serverId) }
-            if (wasConnected) {
-                val nextServer = _uiState.value.servers.firstOrNull { it.id == serverId }
-                if (nextServer != null) {
+            _uiState.update { it.copy(selectedServerId = serverId, autoBestServer = false) }
+            val nextServer = _uiState.value.servers.firstOrNull { it.id == serverId }
+            if (nextServer != null) {
+                appendLog("NODE", "Selected manually: ${nextServer.remark}", LogLevel.INFO)
+                if (wasConnected) {
                     startVpnService(nextServer.remark)
                 }
             }
         }
     }
 
-    fun testAllServerPings() {
-        val currentServers = _uiState.value.servers
-        if (currentServers.isEmpty() || _uiState.value.isTestingAllPings) return
-
+    fun enableBestServerAndConnect(requestConnect: () -> Unit) {
         viewModelScope.launch {
-            _uiState.update { state ->
-                state.copy(
-                    isTestingAllPings = true,
-                    servers = state.servers.map { it.copy(isTestingPing = true) }
-                )
-            }
-
-            val measured = currentServers.map { node ->
-                async {
-                    val latency = repository.measureTcpLatency(node.host, node.port)
-                    node.id to latency
+            preferencesStore.saveAutoBestServer(true)
+            _uiState.update { it.copy(autoBestServer = true) }
+            val best = _uiState.value.fastestServer
+            if (best != null) {
+                preferencesStore.saveSelectedServer(best.id)
+                _uiState.update { it.copy(selectedServerId = best.id) }
+                appendLog("BEST", "Auto-selected fastest server: ${best.remark} (${best.pingMs} ms)", LogLevel.SUCCESS)
+                if (_uiState.value.connectionState is ConnectionState.Connected) {
+                    startVpnService(best.remark)
+                } else {
+                    requestConnect()
                 }
-            }.awaitAll().toMap()
-
-            _uiState.update { state ->
-                val updatedList = state.servers.map { node ->
-                    node.copy(
-                        pingMs = measured[node.id] ?: -1,
-                        isTestingPing = false
-                    )
+            } else {
+                appendLog("BEST", "Running quick ping sweep to find fastest server...", LogLevel.INFO)
+                runPingSweepInternal(autoSelectFastest = true)
+                val found = _uiState.value.fastestServer ?: _uiState.value.servers.firstOrNull()
+                if (found != null) {
+                    preferencesStore.saveSelectedServer(found.id)
+                    _uiState.update { it.copy(selectedServerId = found.id) }
+                    if (_uiState.value.connectionState is ConnectionState.Connected) {
+                        startVpnService(found.remark)
+                    } else {
+                        requestConnect()
+                    }
                 }
-                state.copy(
-                    isTestingAllPings = false,
-                    servers = updatedList
-                )
             }
         }
+    }
+
+    fun testAllServerPings(autoSelectFastest: Boolean = _uiState.value.autoBestServer) {
+        val currentServers = _uiState.value.servers
+        if (currentServers.isEmpty()) return
+        pingAllJob?.cancel()
+        pingAllJob = viewModelScope.launch {
+            runPingSweepInternal(autoSelectFastest)
+        }
+    }
+
+    private suspend fun runPingSweepInternal(autoSelectFastest: Boolean) {
+        val currentServers = _uiState.value.servers
+        if (currentServers.isEmpty()) return
+
+        _uiState.update { state ->
+            state.copy(
+                isTestingAllPings = true,
+                servers = state.servers.map { it.copy(isTestingPing = true) }
+            )
+        }
+        appendLog("PING", "Testing latency for ${currentServers.size} servers...", LogLevel.INFO)
+
+        val measured = currentServers.map { node ->
+            viewModelScope.async {
+                val latency = repository.measureTcpLatency(node.host, node.port)
+                node.id to latency
+            }
+        }.awaitAll().toMap()
+
+        _uiState.update { state ->
+            val updated = state.servers.map { node ->
+                node.copy(
+                    pingMs = measured[node.id] ?: -1,
+                    isTestingPing = false
+                )
+            }
+            val sorted = sortServersByPing(updated)
+            val bestId = if (autoSelectFastest) {
+                sorted.firstOrNull { (it.pingMs ?: -1) > 0 }?.id ?: state.selectedServerId
+            } else {
+                state.selectedServerId
+            }
+            state.copy(
+                isTestingAllPings = false,
+                servers = sorted,
+                selectedServerId = bestId
+            )
+        }
+
+        val top = _uiState.value.servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+        if (top != null) {
+            if (autoSelectFastest) {
+                preferencesStore.saveSelectedServer(top.id)
+            }
+            appendLog("PING", "Sorted ascending. Fastest: ${top.remark} (${top.pingMs} ms)", LogLevel.SUCCESS)
+        } else {
+            appendLog("PING", "Ping sweep complete (no reachable TCP replies)", LogLevel.WARN)
+        }
+    }
+
+    private fun sortServersByPing(list: List<ServerNode>): List<ServerNode> {
+        return list.sortedWith(
+            compareBy<ServerNode>(
+                { node ->
+                    val p = node.pingMs
+                    when {
+                        p != null && p > 0 -> 0
+                        p == null -> 1
+                        else -> 2
+                    }
+                },
+                { node -> node.pingMs?.takeIf { it > 0 } ?: Int.MAX_VALUE }
+            )
+        )
     }
 
     fun testSingleServerPing(serverId: String) {
@@ -384,38 +547,41 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
             }
             val latency = repository.measureTcpLatency(target.host, target.port)
             _uiState.update { state ->
-                state.copy(
-                    servers = state.servers.map {
-                        if (it.id == serverId) it.copy(pingMs = latency, isTestingPing = false) else it
-                    }
-                )
+                val updated = state.servers.map {
+                    if (it.id == serverId) it.copy(pingMs = latency, isTestingPing = false) else it
+                }
+                state.copy(servers = sortServersByPing(updated))
             }
         }
     }
 
     fun onVpnPermissionGrantedAndConnect() {
-        val server = _uiState.value.selectedServer
-        val strings = stringsFor(_uiState.value.language)
+        val state = _uiState.value
+        val server = if (state.autoBestServer) {
+            state.fastestServer ?: state.selectedServer
+        } else {
+            state.selectedServer
+        }
+        val strings = stringsFor(state.language)
         if (server == null) {
             _uiState.update { it.copy(bannerMessage = strings.selectServerPrompt, isBannerError = true) }
             return
         }
 
         viewModelScope.launch {
+            preferencesStore.saveSelectedServer(server.id)
             _uiState.update {
                 it.copy(
+                    selectedServerId = server.id,
                     connectionState = ConnectionState.Connecting,
                     bannerMessage = null
                 )
             }
-            // Measure real latency on the selected server during handshake
+            appendLog("VPN", "Connecting to ${server.remark} (${server.protocol.label})...", LogLevel.INFO)
             val ping = repository.measureTcpLatency(server.host, server.port)
-            _uiState.update { state ->
-                state.copy(
-                    servers = state.servers.map {
-                        if (it.id == server.id) it.copy(pingMs = ping) else it
-                    }
-                )
+            _uiState.update { st ->
+                val updated = st.servers.map { if (it.id == server.id) it.copy(pingMs = ping) else it }
+                st.copy(servers = sortServersByPing(updated))
             }
             startVpnService(server.remark)
         }
@@ -423,6 +589,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onVpnPermissionDenied() {
         val strings = stringsFor(_uiState.value.language)
+        appendLog("PERM", "VpnService permission denied by user", LogLevel.ERROR)
         _uiState.update {
             it.copy(
                 connectionState = ConnectionState.Disconnected,
@@ -433,6 +600,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectVpn() {
+        appendLog("VPN", "User requested disconnect", LogLevel.INFO)
         _uiState.update { it.copy(connectionState = ConnectionState.Disconnecting) }
         stopVpnService()
     }
@@ -442,6 +610,81 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesStore.saveLanguage(next)
             _uiState.update { it.copy(language = next) }
+        }
+    }
+
+    fun toggleThemeMode() {
+        val next = if (_uiState.value.themeMode == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
+        viewModelScope.launch {
+            preferencesStore.saveThemeMode(next)
+            _uiState.update { it.copy(themeMode = next) }
+        }
+    }
+
+    fun loadInstalledApps() {
+        if (_uiState.value.isLoadingApps) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingApps = true) }
+            val apps = withContext(Dispatchers.IO) {
+                val pm = getApplication<Application>().packageManager
+                val selfPkg = getApplication<Application>().packageName
+                pm.getInstalledApplications(0)
+                    .filter { it.packageName != selfPkg }
+                    .map { info ->
+                        val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                        val label = try {
+                            pm.getApplicationLabel(info).toString()
+                        } catch (_: Exception) {
+                            info.packageName
+                        }
+                        InstalledAppItem(
+                            packageName = info.packageName,
+                            appName = label,
+                            isSystemApp = isSys
+                        )
+                    }
+                    .sortedWith(compareBy<InstalledAppItem>({ it.isSystemApp }, { it.appName.lowercase(Locale.US) }))
+            }
+            _uiState.update { it.copy(installedApps = apps, isLoadingApps = false) }
+        }
+    }
+
+    fun setSplitTunnelEnabled(enabled: Boolean) {
+        updateSplitTunnel { it.copy(enabled = enabled) }
+    }
+
+    fun setSplitTunnelMode(mode: SplitTunnelMode) {
+        updateSplitTunnel { it.copy(mode = mode) }
+    }
+
+    fun toggleSplitTunnelPackage(packageName: String) {
+        updateSplitTunnel { cfg ->
+            val next = if (packageName in cfg.selectedPackages) {
+                cfg.selectedPackages - packageName
+            } else {
+                cfg.selectedPackages + packageName
+            }
+            cfg.copy(selectedPackages = next)
+        }
+    }
+
+    fun setSplitTunnelPackages(packages: Set<String>) {
+        updateSplitTunnel { it.copy(selectedPackages = packages) }
+    }
+
+    private fun updateSplitTunnel(transform: (SplitTunnelConfig) -> SplitTunnelConfig) {
+        val next = transform(_uiState.value.splitTunnelConfig)
+        _uiState.update { it.copy(splitTunnelConfig = next) }
+        viewModelScope.launch {
+            preferencesStore.saveSplitTunnelConfig(next)
+            appendLog(
+                "SPLIT",
+                "Split tunneling updated: enabled=${next.enabled}, mode=${next.mode.name}, apps=${next.selectedPackages.size}",
+                LogLevel.INFO
+            )
+            if (_uiState.value.connectionState is ConnectionState.Connected) {
+                _uiState.value.selectedServer?.let { startVpnService(it.remark) }
+            }
         }
     }
 
@@ -457,9 +700,11 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             stopVpnService()
             preferencesStore.clearSession()
+            appendLog("AUTH", "Signed out of subscription", LogLevel.INFO)
             _uiState.update {
                 it.copy(
                     authState = AuthState.LoggedOut(),
+                    destination = DashboardDestination.HOME,
                     subscription = null,
                     servers = emptyList(),
                     selectedServerId = null,
@@ -474,9 +719,13 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startVpnService(serverName: String) {
         val ctx = getApplication<Application>()
+        val split = _uiState.value.splitTunnelConfig
         val intent = Intent(ctx, GloryVpnService::class.java).apply {
             action = GloryVpnService.ACTION_START
             putExtra(GloryVpnService.EXTRA_SERVER_NAME, serverName)
+            putExtra(GloryVpnService.EXTRA_SPLIT_ENABLED, split.enabled)
+            putExtra(GloryVpnService.EXTRA_SPLIT_BYPASS, split.mode == SplitTunnelMode.BYPASS_SELECTED)
+            putStringArrayListExtra(GloryVpnService.EXTRA_SPLIT_PACKAGES, ArrayList(split.selectedPackages))
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ctx.startForegroundService(intent)
@@ -511,6 +760,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         stopTimer()
+        pingAllJob?.cancel()
         super.onCleared()
     }
 }

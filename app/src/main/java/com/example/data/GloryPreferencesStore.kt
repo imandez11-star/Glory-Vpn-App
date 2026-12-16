@@ -1,14 +1,19 @@
 package com.example.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AppLanguage
+import com.example.model.AppThemeMode
 import com.example.model.PersistedSession
+import com.example.model.SplitTunnelConfig
+import com.example.model.SplitTunnelMode
 import com.example.model.SubscriptionInfo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -31,6 +36,11 @@ class GloryPreferencesStore(private val context: Context) {
         val RAW_NODES_PAYLOAD = stringPreferencesKey("saved_raw_nodes_payload")
         val SELECTED_SERVER_ID = stringPreferencesKey("selected_server_id")
         val LANGUAGE = stringPreferencesKey("app_language")
+        val THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val AUTO_BEST_SERVER = booleanPreferencesKey("auto_best_server")
+        val SPLIT_ENABLED = booleanPreferencesKey("split_tunnel_enabled")
+        val SPLIT_MODE = stringPreferencesKey("split_tunnel_mode")
+        val SPLIT_PACKAGES = stringSetPreferencesKey("split_tunnel_packages")
     }
 
     val sessionFlow: Flow<PersistedSession> = context.gloryDataStore.data.map { prefs ->
@@ -60,11 +70,28 @@ class GloryPreferencesStore(private val context: Context) {
             else -> AppLanguage.FA
         }
 
+        val themeMode = when (prefs[Keys.THEME_MODE]) {
+            AppThemeMode.LIGHT.name -> AppThemeMode.LIGHT
+            else -> AppThemeMode.DARK
+        }
+
+        val splitMode = when (prefs[Keys.SPLIT_MODE]) {
+            SplitTunnelMode.ALLOW_SELECTED.name -> SplitTunnelMode.ALLOW_SELECTED
+            else -> SplitTunnelMode.BYPASS_SELECTED
+        }
+
         PersistedSession(
             subscription = subscription,
             rawNodesPayload = prefs[Keys.RAW_NODES_PAYLOAD].orEmpty(),
             selectedServerId = prefs[Keys.SELECTED_SERVER_ID],
-            language = language
+            language = language,
+            themeMode = themeMode,
+            autoBestServer = prefs[Keys.AUTO_BEST_SERVER] ?: true,
+            splitTunnelConfig = SplitTunnelConfig(
+                enabled = prefs[Keys.SPLIT_ENABLED] ?: false,
+                mode = splitMode,
+                selectedPackages = prefs[Keys.SPLIT_PACKAGES] ?: emptySet()
+            )
         )
     }
 
@@ -101,9 +128,29 @@ class GloryPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveAutoBestServer(enabled: Boolean) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.AUTO_BEST_SERVER] = enabled
+        }
+    }
+
     suspend fun saveLanguage(language: AppLanguage) {
         context.gloryDataStore.edit { prefs ->
             prefs[Keys.LANGUAGE] = language.name
+        }
+    }
+
+    suspend fun saveThemeMode(mode: AppThemeMode) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun saveSplitTunnelConfig(config: SplitTunnelConfig) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.SPLIT_ENABLED] = config.enabled
+            prefs[Keys.SPLIT_MODE] = config.mode.name
+            prefs[Keys.SPLIT_PACKAGES] = config.selectedPackages
         }
     }
 

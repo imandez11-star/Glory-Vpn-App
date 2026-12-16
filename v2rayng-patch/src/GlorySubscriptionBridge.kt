@@ -22,50 +22,51 @@ data class GloryV2rayNode(
     val host: String,
     val port: Int,
     val transport: String = "",
-    var pingMs: Int? = null
+    val pingMs: Int? = null,
+    val isTestingPing: Boolean = false
 )
 
 /**
  * Type-safe bridge into official 2dust/v2rayNG (v2.x) core:
- * - Extracts geoip.dat & geosite.dat via SettingsManager.initAssets() so Xray core never fails on routing rules
- * - Imports ALL protocols supported by v2rayNG (VLESS/Reality/XHTTP/WS/gRPC, VMess, Trojan, SS, WireGuard, Hysteria2, Socks, HTTP, Masque, Custom)
- * - Communicates with the :bg daemon strictly via MessageHelper IPC (never loads native core in UI process!)
+ * - Extracts geoip.dat, geosite.dat & geoip-only-cn-private.dat via SettingsManager.initAssets()
+ * - Imports ALL v2rayNG protocols via AngConfigManager
+ * - Bridges native Split Tunneling (PREF_PER_APP_PROXY / PREF_BYPASS_APPS / PREF_PER_APP_PROXY_SET)
+ * - Communicates with the :daemon process strictly via MessageHelper IPC
  */
 object GlorySubscriptionBridge {
 
     private const val GLORY_SUB_ID = "glory_vpn_primary_sub"
 
-    /**
-     * Copies geoip.dat and geosite.dat from APK assets into Utils.userAssetPath(context)
-     * identically to MainViewModel.initialize() in official v2rayNG.
-     */
     fun ensureAssetsInitialized(context: Context) {
         try {
             SettingsManager.initAssets(context.applicationContext, context.assets)
+            // Enable live notification speed counter by default so the VPN notification displays ↑ / ↓ speed
+            if (!MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED, false)) {
+                MmkvManager.encodeSettings(AppConfig.PREF_SPEED_ENABLED, true)
+            }
             val dir = File(Utils.userAssetPath(context))
             val geoip = File(dir, AppConfig.GEOIP_DAT)
             val geosite = File(dir, AppConfig.GEOSITE_DAT)
             GloryDiagnosticsLog.log(
                 "ASSETS",
                 "geoip=${if (geoip.exists()) "${geoip.length() / 1024}KB" else "MISSING"}, " +
-                    "geosite=${if (geosite.exists()) "${geosite.length() / 1024}KB" else "MISSING"}"
+                    "geosite=${if (geosite.exists()) "${geosite.length() / 1024}KB" else "MISSING"}",
+                if (geoip.exists() && geosite.exists()) GloryLogLevel.SUCCESS else GloryLogLevel.ERROR
             )
         } catch (e: Exception) {
-            GloryDiagnosticsLog.log("ASSETS", "initAssets error: ${e.message}")
+            GloryDiagnosticsLog.log("ASSETS", "initAssets error: ${e.message}", GloryLogLevel.ERROR)
         }
     }
 
     fun importAndSyncSubscription(context: Context, info: GlorySubInfo): Int {
         ensureAssetsInitialized(context)
 
-        // 1. Clear old servers belonging to the Glory VPN subscription
         try {
             MmkvManager.removeServerViaSubid(GLORY_SUB_ID)
         } catch (e: Exception) {
-            GloryDiagnosticsLog.log("SUB", "removeServerViaSubid warning: ${e.message}")
+            GloryDiagnosticsLog.log("SUB", "removeServerViaSubid warning: ${e.message}", GloryLogLevel.WARN)
         }
 
-        // 2. Register/update the subscription in v2rayNG's native MMKV store
         val subItem = SubscriptionItem(
             remarks = info.brandName.ifBlank { "Glory VPN" },
             url = info.subUrl,
@@ -75,7 +76,6 @@ object GlorySubscriptionBridge {
         MmkvManager.encodeSubscription(GLORY_SUB_ID, subItem)
         GlorySessionPrefs.saveV2raySubId(context, GLORY_SUB_ID)
 
-        // 3. Download /sub/{token} and import ALL v2rayNG-supported protocols via AngConfigManager
         val rawBody = downloadText(info.subUrl)
         var importedCount = 0
         if (rawBody.isNotBlank()) {
@@ -97,27 +97,29 @@ object GlorySubscriptionBridge {
             if (cleanedLines.isNotBlank()) {
                 val (count, subCount) = AngConfigManager.importBatchConfig(cleanedLines, GLORY_SUB_ID, false)
                 importedCount = count
-                GloryDiagnosticsLog.log("SUB", "importBatchConfig imported=$count, subCount=$subCount")
+                GloryDiagnosticsLog.log("SUB", "importBatchConfig imported=$count, subCount=$subCount", GloryLogLevel.SUCCESS)
             }
         }
 
-        // 4. Fallback to v2rayNG's native subscription updater if direct import returned 0
         if (importedCount <= 0) {
             try {
                 val res = AngConfigManager.updateConfigViaSubAll()
-                GloryDiagnosticsLog.log("SUB", "updateConfigViaSubAll fallback result=$res")
+                GloryDiagnosticsLog.log("SUB", "updateConfigViaSubAll fallback result=$res", GloryLogLevel.INFO)
             } catch (e: Exception) {
-                GloryDiagnosticsLog.log("SUB", "updateConfigViaSubAll error: ${e.message}")
+                GloryDiagnosticsLog.log("SUB", "updateConfigViaSubAll error: ${e.message}", GloryLogLevel.ERROR)
             }
         }
 
-        // 5. Ensure a valid real server is selected
         val nodes = listServers()
         val selected = MmkvManager.getSelectServer()
         if (nodes.isNotEmpty() && nodes.none { it.guid == selected }) {
             MmkvManager.setSelectServer(nodes.first().guid)
         }
-        GloryDiagnosticsLog.log("SUB", "Synced ${nodes.size} servers (${nodes.map { it.protocol }.distinct().joinToString(",")})")
+        GloryDiagnosticsLog.log(
+            "SUB",
+            "Synced ${nodes.size} servers (${nodes.map { it.protocol }.distinct().joinToString(",")})",
+            GloryLogLevel.SUCCESS
+        )
         return nodes.size
     }
 
@@ -136,7 +138,6 @@ object GlorySubscriptionBridge {
             val sec = cfg.security.orEmpty().uppercase()
             val transport = listOf(net, sec).filter { it.isNotBlank() && it != "NONE" }.joinToString(" • ")
 
-            // Skip Cloudflare panel's info/error notice rows
             if (server == "127.0.0.1" && (remarks.startsWith("👤") || remarks.startsWith("⚠️"))) {
                 continue
             }
@@ -155,40 +156,75 @@ object GlorySubscriptionBridge {
         return result
     }
 
+    fun sortNodesByPing(nodes: List<GloryV2rayNode>): List<GloryV2rayNode> {
+        return nodes.sortedWith(
+            compareBy<GloryV2rayNode>(
+                { n ->
+                    when {
+                        n.pingMs != null && n.pingMs > 0 -> 0
+                        n.pingMs == null -> 1
+                        else -> 2
+                    }
+                },
+                { n -> n.pingMs?.takeIf { it > 0 } ?: Int.MAX_VALUE }
+            )
+        )
+    }
+
     fun getSelectedServerGuid(): String? = MmkvManager.getSelectServer()
 
     fun selectServer(guid: String) {
         MmkvManager.setSelectServer(guid)
         val cfg = MmkvManager.decodeServerConfig(guid)
-        GloryDiagnosticsLog.log("NODE", "Selected: ${cfg?.remarks ?: guid} (${cfg?.configType?.name ?: "?"})")
+        GloryDiagnosticsLog.log("NODE", "Selected: ${cfg?.remarks ?: guid} (${cfg?.configType?.name ?: "?"})", GloryLogLevel.INFO)
     }
 
     fun isVpnMode(): Boolean = SettingsManager.isVpnMode()
+
+    // --- Native v2rayNG Split Tunneling (Per-App Proxy) MMKV Bridge ---
+    fun isSplitTunnelEnabled(): Boolean = MmkvManager.decodeSettingsBool(AppConfig.PREF_PER_APP_PROXY, false)
+
+    fun isSplitTunnelBypass(): Boolean = MmkvManager.decodeSettingsBool(AppConfig.PREF_BYPASS_APPS, true)
+
+    fun getSplitTunnelPackages(): Set<String> =
+        MmkvManager.decodeSettingsStringSet(AppConfig.PREF_PER_APP_PROXY_SET)?.toSet() ?: emptySet()
+
+    fun saveSplitTunnelSettings(enabled: Boolean, bypassApps: Boolean, packages: Set<String>) {
+        MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, enabled)
+        MmkvManager.encodeSettings(AppConfig.PREF_BYPASS_APPS, bypassApps)
+        MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY_SET, packages.toMutableSet())
+        GloryDiagnosticsLog.log(
+            "SPLIT",
+            "Updated Split Tunneling: enabled=$enabled, bypass=$bypassApps, apps=${packages.size}",
+            GloryLogLevel.INFO
+        )
+    }
 
     fun startV2Ray(context: Context): Boolean {
         ensureAssetsInitialized(context)
         val guid = MmkvManager.getSelectServer() ?: listServers().firstOrNull()?.guid
         if (guid.isNullOrBlank()) {
-            GloryDiagnosticsLog.log("VPN", "startV2Ray aborted: no server selected")
+            GloryDiagnosticsLog.log("VPN", "startV2Ray aborted: no server selected", GloryLogLevel.ERROR)
             return false
         }
         MmkvManager.setSelectServer(guid)
         val cfg = MmkvManager.decodeServerConfig(guid)
         GloryDiagnosticsLog.log(
             "VPN",
-            "Starting LauncherManager.startService -> ${cfg?.remarks} [${cfg?.configType?.name}] ${cfg?.server}:${cfg?.serverPort} (vpnMode=${isVpnMode()})"
+            "Starting Xray -> ${cfg?.remarks} [${cfg?.configType?.name}] ${cfg?.server}:${cfg?.serverPort} (vpnMode=${isVpnMode()})",
+            GloryLogLevel.INFO
         )
         LauncherManager.startService(context, guid)
         return true
     }
 
     fun stopV2Ray(context: Context) {
-        GloryDiagnosticsLog.log("VPN", "Sending MSG_STATE_STOP via LauncherManager.stopService")
+        GloryDiagnosticsLog.log("VPN", "Stopping active VPN daemon", GloryLogLevel.INFO)
         LauncherManager.stopService(context)
     }
 
     fun restartV2Ray(context: Context) {
-        GloryDiagnosticsLog.log("VPN", "Restarting active daemon via LauncherManager.restartService")
+        GloryDiagnosticsLog.log("VPN", "Restarting active VPN daemon", GloryLogLevel.INFO)
         LauncherManager.restartService(context)
     }
 
@@ -201,7 +237,7 @@ object GlorySubscriptionBridge {
     }
 
     fun requestRealDelayTest(context: Context) {
-        GloryDiagnosticsLog.log("TEST", "Requesting real Xray tunnel delay test (MSG_MEASURE_DELAY)")
+        GloryDiagnosticsLog.log("TEST", "Requesting real Xray tunnel delay test", GloryLogLevel.INFO)
         MessageHelper.sendMsg2Service(context.applicationContext, AppConfig.MSG_MEASURE_DELAY, "")
     }
 
@@ -230,11 +266,11 @@ object GlorySubscriptionBridge {
             if (conn.responseCode in 200..299) {
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             } else {
-                GloryDiagnosticsLog.log("SUB", "Download /sub failed with HTTP ${conn.responseCode}")
+                GloryDiagnosticsLog.log("SUB", "Download /sub failed with HTTP ${conn.responseCode}", GloryLogLevel.ERROR)
                 ""
             }
         } catch (e: Exception) {
-            GloryDiagnosticsLog.log("SUB", "Download /sub error: ${e.message}")
+            GloryDiagnosticsLog.log("SUB", "Download /sub error: ${e.message}", GloryLogLevel.ERROR)
             ""
         } finally {
             conn?.disconnect()

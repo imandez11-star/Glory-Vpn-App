@@ -12,14 +12,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.AppThemeMode
 import com.example.model.AuthState
+import com.example.model.DashboardDestination
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.SessionCheckingScreen
+import com.example.ui.screens.SplitTunnelingScreen
 import com.example.ui.theme.GloryVpnTheme
 import com.example.viewmodel.GloryViewModel
 
@@ -36,6 +41,15 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val context = LocalContext.current
 
+            LaunchedEffect(uiState.themeMode) {
+                val style = if (uiState.themeMode == AppThemeMode.DARK) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+
             val vpnPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult()
             ) { result ->
@@ -46,7 +60,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            GloryVpnTheme(language = uiState.language) {
+            val launchConnectFlow: () -> Unit = {
+                val prepareIntent = VpnService.prepare(context)
+                if (prepareIntent != null) {
+                    vpnPermissionLauncher.launch(prepareIntent)
+                } else {
+                    viewModel.onVpnPermissionGrantedAndConnect()
+                }
+            }
+
+            GloryVpnTheme(
+                language = uiState.language,
+                themeMode = uiState.themeMode
+            ) {
                 Crossfade(
                     targetState = uiState.authState,
                     animationSpec = tween(durationMillis = 260),
@@ -62,9 +88,11 @@ class MainActivity : ComponentActivity() {
                                 linkInput = uiState.loginLinkInput,
                                 isVerifying = false,
                                 errorMessage = auth.errorMessage,
+                                appVersionText = uiState.appVersionText,
                                 onLinkChanged = viewModel::onLoginLinkChanged,
                                 onSubmit = viewModel::submitSubscriptionLink,
-                                onToggleLanguage = viewModel::toggleLanguage
+                                onToggleLanguage = viewModel::toggleLanguage,
+                                onToggleTheme = viewModel::toggleThemeMode
                             )
                         }
 
@@ -73,33 +101,59 @@ class MainActivity : ComponentActivity() {
                                 linkInput = uiState.loginLinkInput,
                                 isVerifying = true,
                                 errorMessage = null,
+                                appVersionText = uiState.appVersionText,
                                 onLinkChanged = viewModel::onLoginLinkChanged,
                                 onSubmit = viewModel::submitSubscriptionLink,
-                                onToggleLanguage = viewModel::toggleLanguage
+                                onToggleLanguage = viewModel::toggleLanguage,
+                                onToggleTheme = viewModel::toggleThemeMode
                             )
                         }
 
                         is AuthState.Authenticated -> {
-                            DashboardScreen(
-                                uiState = uiState,
-                                onConnectClick = {
-                                    val prepareIntent = VpnService.prepare(context)
-                                    if (prepareIntent != null) {
-                                        vpnPermissionLauncher.launch(prepareIntent)
-                                    } else {
-                                        viewModel.onVpnPermissionGrantedAndConnect()
-                                    }
-                                },
-                                onDisconnectClick = viewModel::disconnectVpn,
-                                onSelectServer = viewModel::selectServer,
-                                onTestAllPings = viewModel::testAllServerPings,
-                                onTestSinglePing = viewModel::testSingleServerPing,
-                                onRefreshSubscription = viewModel::refreshSubscription,
-                                onToggleLanguage = viewModel::toggleLanguage,
-                                onCopySubLink = { msg -> viewModel.showTransientBanner(msg, isError = false) },
-                                onDismissBanner = viewModel::dismissBanner,
-                                onLogoutConfirmed = viewModel::logout
-                            )
+                            when (uiState.destination) {
+                                DashboardDestination.HOME -> {
+                                    DashboardScreen(
+                                        uiState = uiState,
+                                        onConnectClick = launchConnectFlow,
+                                        onDisconnectClick = viewModel::disconnectVpn,
+                                        onBestServerConnectClick = {
+                                            viewModel.enableBestServerAndConnect(launchConnectFlow)
+                                        },
+                                        onSelectServer = viewModel::selectServer,
+                                        onTestAllPings = { viewModel.testAllServerPings() },
+                                        onTestSinglePing = viewModel::testSingleServerPing,
+                                        onRefreshSubscription = viewModel::refreshSubscription,
+                                        onToggleLanguage = viewModel::toggleLanguage,
+                                        onToggleTheme = viewModel::toggleThemeMode,
+                                        onNavigate = viewModel::navigateTo,
+                                        onCopySubLink = { msg -> viewModel.showTransientBanner(msg, isError = false) },
+                                        onDismissBanner = viewModel::dismissBanner,
+                                        onLogoutConfirmed = viewModel::logout
+                                    )
+                                }
+
+                                DashboardDestination.LOGS -> {
+                                    LogsScreen(
+                                        logs = uiState.logs,
+                                        onBack = { viewModel.navigateTo(DashboardDestination.HOME) },
+                                        onClearLogs = viewModel::clearLogs,
+                                        onCopiedToast = { msg -> viewModel.showTransientBanner(msg, isError = false) }
+                                    )
+                                }
+
+                                DashboardDestination.SPLIT_TUNNELING -> {
+                                    SplitTunnelingScreen(
+                                        config = uiState.splitTunnelConfig,
+                                        installedApps = uiState.installedApps,
+                                        isLoadingApps = uiState.isLoadingApps,
+                                        onBack = { viewModel.navigateTo(DashboardDestination.HOME) },
+                                        onToggleEnabled = viewModel::setSplitTunnelEnabled,
+                                        onChangeMode = viewModel::setSplitTunnelMode,
+                                        onTogglePackage = viewModel::toggleSplitTunnelPackage,
+                                        onSetPackages = viewModel::setSplitTunnelPackages
+                                    )
+                                }
+                            }
                         }
                     }
                 }
