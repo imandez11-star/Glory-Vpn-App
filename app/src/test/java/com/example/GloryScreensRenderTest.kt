@@ -72,11 +72,16 @@ class GloryScreensRenderTest {
         composeRule.setContent {
             GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.DARK) {
                 DashboardScreen(
-                    uiState = sampleState(AppThemeMode.DARK, AppLanguage.FA),
+                    uiState = sampleState(AppThemeMode.DARK, AppLanguage.FA).copy(
+                        bypassIran = true,
+                        pinnedServerKeys = setOf("2.2.2.2:443:Finland #2")
+                    ),
                     onConnectClick = {},
                     onDisconnectClick = {},
                     onBestServerConnectClick = {},
                     onSelectServer = {},
+                    onTogglePinServer = {},
+                    onToggleBypassIran = {},
                     onTestAllPings = {},
                     onTestSinglePing = {},
                     onRefreshSubscription = {},

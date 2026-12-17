@@ -37,16 +37,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import com.example.model.AppLanguage
+import com.example.util.GloryJalaliCalendar
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,6 +116,8 @@ fun DashboardScreen(
     onDisconnectClick: () -> Unit,
     onBestServerConnectClick: () -> Unit,
     onSelectServer: (String) -> Unit,
+    onTogglePinServer: (ServerNode) -> Unit,
+    onToggleBypassIran: () -> Unit,
     onTestAllPings: () -> Unit,
     onTestSinglePing: (String) -> Unit,
     onRefreshSubscription: () -> Unit,
@@ -124,13 +136,18 @@ fun DashboardScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
 
     val subscription = uiState.subscription ?: return
+    val isPersian = uiState.language == AppLanguage.FA
     val hasLogErrors = remember(uiState.logs) { uiState.logs.any { it.level == LogLevel.ERROR } }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             GloryDrawerContent(
+                language = uiState.language,
                 subscription = subscription,
+                effectiveUsedBytes = uiState.effectiveUsedBytes,
+                sessionTrafficBytes = uiState.sessionTrafficBytes,
+                bypassIran = uiState.bypassIran,
                 splitConfig = uiState.splitTunnelConfig,
                 hasLogErrors = hasLogErrors,
                 appVersionText = uiState.appVersionText,
@@ -139,6 +156,7 @@ fun DashboardScreen(
                     onCopySubLink(strings.linkCopiedToast)
                     scope.launch { drawerState.close() }
                 },
+                onToggleBypassIran = onToggleBypassIran,
                 onOpenSplitTunneling = {
                     scope.launch { drawerState.close() }
                     onNavigate(DashboardDestination.SPLIT_TUNNELING)
@@ -171,16 +189,29 @@ fun DashboardScreen(
                         .fillMaxSize()
                         .widthIn(max = 600.dp),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // 1. Clean Top Bar (Drawer Menu + Brand + Sync + Theme)
+                    // 1. Clean Top Bar (Drawer Menu + Brand & Username + Sync + Theme)
                     item(key = "top_bar") {
                         DashboardTopBar(
                             brandName = subscription.brandName,
+                            username = subscription.username,
                             isRefreshing = uiState.isRefreshing,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onRefresh = onRefreshSubscription,
                             onToggleTheme = onToggleTheme
+                        )
+                    }
+
+                    // 1b. Compact Subscriber Info Strip (Exact Persian Expiry Date + Live Traffic Usage)
+                    item(key = "subscriber_strip") {
+                        SubscriberSummaryStrip(
+                            isPersian = isPersian,
+                            username = subscription.username,
+                            expireAt = subscription.expireAt,
+                            daysLeft = subscription.daysLeft,
+                            effectiveUsedBytes = uiState.effectiveUsedBytes,
+                            totalGB = subscription.totalGB
                         )
                     }
 
@@ -250,6 +281,14 @@ fun DashboardScreen(
                             isAutoBestActive = uiState.autoBestServer,
                             isTesting = uiState.isTestingAllPings,
                             onClick = onBestServerConnectClick
+                        )
+                    }
+
+                    // 4b. Smart Routing — Bypass Iran Sites & IPs Card
+                    item(key = "bypass_iran_card") {
+                        BypassIranQuickCard(
+                            enabled = uiState.bypassIran,
+                            onToggle = onToggleBypassIran
                         )
                     }
 
@@ -340,13 +379,17 @@ fun DashboardScreen(
                             )
                         }
                     } else {
-                        itemsIndexed(items = uiState.servers, key = { _, item -> item.id }) { index, node ->
-                            val isFastest = index == 0 && (node.pingMs ?: -1) > 0
+                        val fastestId = uiState.fastestServer?.id
+                        itemsIndexed(items = uiState.servers, key = { _, item -> item.id }) { _, node ->
+                            val isFastest = node.id == fastestId && (node.pingMs ?: -1) > 0
+                            val isPinned = node.stablePinKey in uiState.pinnedServerKeys
                             ServerNodeCard(
                                 node = node,
                                 isSelected = node.id == uiState.selectedServer?.id,
                                 isFastest = isFastest,
+                                isPinned = isPinned,
                                 onSelect = { onSelectServer(node.id) },
+                                onTogglePin = { onTogglePinServer(node) },
                                 onPingClick = { onTestSinglePing(node.id) }
                             )
                         }
@@ -395,6 +438,7 @@ fun DashboardScreen(
 @Composable
 private fun DashboardTopBar(
     brandName: String,
+    username: String,
     isRefreshing: Boolean,
     onOpenDrawer: () -> Unit,
     onRefresh: () -> Unit,
@@ -448,9 +492,11 @@ private fun DashboardTopBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = strings.activeSubscription,
+                    text = "${strings.subscriberLabel}: $username",
                     style = MaterialTheme.typography.labelSmall,
-                    color = palette.emerald
+                    color = palette.emerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -778,16 +824,193 @@ private fun SmartBestServerCard(
 }
 
 @Composable
+private fun SubscriberSummaryStrip(
+    isPersian: Boolean,
+    username: String,
+    expireAt: Long?,
+    daysLeft: Int,
+    effectiveUsedBytes: Long,
+    totalGB: Double
+) {
+    val strings = LocalGloryStrings.current
+    val palette = LocalGloryColors.current
+    val expireShort = GloryJalaliCalendar.formatExpireDateShort(
+        expireAtRaw = expireAt,
+        daysLeft = daysLeft,
+        isPersian = isPersian,
+        unlimitedLabel = strings.unlimitedLabel
+    )
+    val usedText = GloryJalaliCalendar.formatBytes(effectiveUsedBytes, isPersian)
+    val quotaText = if (totalGB <= 0.0) {
+        usedText
+    } else {
+        val tot = if (totalGB % 1.0 == 0.0) totalGB.toInt().toString() else String.format(Locale.US, "%.1f", totalGB)
+        val totLabel = if (isPersian) GloryJalaliCalendar.toPersianDigits("$tot GB") else "$tot GB"
+        "$usedText / $totLabel"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard_subscriber_strip"),
+        shape = RoundedCornerShape(18.dp),
+        color = palette.card,
+        border = BorderStroke(1.dp, palette.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CalendarMonth,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = strings.expireDateLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+                    Text(
+                        text = expireShort,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DataUsage,
+                    contentDescription = null,
+                    tint = palette.emerald,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = strings.trafficUsageLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+                    Text(
+                        text = quotaText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = palette.emerald,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BypassIranQuickCard(
+    enabled: Boolean,
+    onToggle: () -> Unit
+) {
+    val strings = LocalGloryStrings.current
+    val palette = LocalGloryColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bypass_iran_card")
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(18.dp),
+        color = if (enabled) palette.emeraldContainer.copy(alpha = 0.50f) else palette.card,
+        border = BorderStroke(1.dp, if (enabled) palette.emerald.copy(alpha = 0.55f) else palette.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (enabled) palette.emerald.copy(alpha = 0.16f) else palette.elevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Public,
+                        contentDescription = null,
+                        tint = if (enabled) palette.emerald else palette.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = strings.bypassIranTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = strings.bypassIranSubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = { onToggle() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = palette.onAccent,
+                    checkedTrackColor = palette.emerald
+                )
+            )
+        }
+    }
+}
+
+@Composable
 private fun ServerNodeCard(
     node: ServerNode,
     isSelected: Boolean,
     isFastest: Boolean,
+    isPinned: Boolean,
     onSelect: () -> Unit,
+    onTogglePin: () -> Unit,
     onPingClick: () -> Unit
 ) {
     val strings = LocalGloryStrings.current
     val palette = LocalGloryColors.current
-    val borderColor = if (isSelected) palette.accent else palette.border
+    val borderColor = when {
+        isSelected -> palette.accent
+        isPinned -> palette.amber.copy(alpha = 0.55f)
+        else -> palette.border
+    }
     val bgColor = if (isSelected) palette.accentContainer.copy(alpha = 0.65f) else palette.card
 
     Surface(
@@ -804,20 +1027,20 @@ private fun ServerNodeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(10.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) palette.accent else palette.border)
+                        .background(if (isSelected) palette.accent else if (isPinned) palette.amber else palette.border)
                 )
 
                 Column(
@@ -861,6 +1084,19 @@ private fun ServerNodeCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        if (isPinned) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.amberContainer
+                            ) {
+                                Text(
+                                    text = strings.pinnedSectionLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.amber,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (isFastest) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -885,7 +1121,17 @@ private fun ServerNodeCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            IconButton(
+                onClick = onTogglePin,
+                modifier = Modifier.testTag("pin_server_${node.id}")
+            ) {
+                Icon(
+                    imageVector = if (isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (isPinned) strings.unpinServerAction else strings.pinServerAction,
+                    tint = if (isPinned) palette.amber else palette.textSubtle,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
 
             Surface(
                 modifier = Modifier

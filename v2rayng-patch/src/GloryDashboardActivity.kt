@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -52,7 +53,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -67,6 +68,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -95,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.ui.mobile.LogcatActivity
 import com.v2ray.ang.ui.mobile.SettingsActivity
@@ -102,6 +106,7 @@ import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 private enum class GloryDashScreen {
@@ -113,15 +118,18 @@ private enum class GloryDashScreen {
 /**
  * Full Jetpack Compose Material 3 Glory VPN Dashboard wrapping 2dust/v2rayNG's native Xray + HevTUN core.
  * - Uses official BROADCAST_ACTION_ACTIVITY IPC with :daemon process
- * - Auto-pings ALL servers on launch and sorts ascending by latency
- * - Supports Smart Connect (Best Server), Dark & Light modes, RTL/LTR Navigation Drawer,
- *   Pro Split Tunneling via native MMKV, and redesigned Live Logs & Diagnostics.
+ * - Exact Persian Jalali expiry date + subscriber username + accurate client-side VPN traffic meter
+ *   with idempotent POST /api/app/usage/{token} syncing to Cloudflare panel
+ * - Native Xray Bypass Iran Sites & IPs toggle
+ * - Pin favorite servers (persisted stably across syncs) + Auto-Ping ascending sort
+ * - Smart Connect (Best Server), Dark & Light modes, RTL/LTR Navigation Drawer, Split Tunneling & Live Logs
  */
 class GloryDashboardActivity : ComponentActivity() {
 
     private val ioExecutor = Executors.newFixedThreadPool(8)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pingGeneration = AtomicInteger(0)
+    private val usageSyncInFlight = AtomicBoolean(false)
 
     private var isPersian by mutableStateOf(true)
     private var isDark by mutableStateOf(true)
@@ -130,6 +138,8 @@ class GloryDashboardActivity : ComponentActivity() {
     private var servers by mutableStateOf<List<GloryV2rayNode>>(emptyList())
     private var selectedGuid by mutableStateOf<String?>(null)
     private var autoBestServer by mutableStateOf(true)
+    private var bypassIran by mutableStateOf(true)
+    private var pinnedServerKeys by mutableStateOf<Set<String>>(emptySet())
     private var isConnected by mutableStateOf(false)
     private var isConnecting by mutableStateOf(false)
     private var isRestarting by mutableStateOf(false)
@@ -137,6 +147,8 @@ class GloryDashboardActivity : ComponentActivity() {
     private var isTestingPings by mutableStateOf(false)
     private var connectedSinceMs by mutableLongStateOf(0L)
     private var elapsedSeconds by mutableLongStateOf(0L)
+    private var liveSessionBytes by mutableLongStateOf(0L)
+    private var pendingTrafficBytes by mutableLongStateOf(0L)
     private var realTunnelDelayText by mutableStateOf<String?>(null)
     private var coreErrorBanner by mutableStateOf<String?>(null)
     private var splitEnabled by mutableStateOf(false)
@@ -146,6 +158,8 @@ class GloryDashboardActivity : ComponentActivity() {
     private var showLogoutDialog by mutableStateOf(false)
 
     private var receiverRegistered = false
+    private var lastUsageSyncMs = 0L
+    private var usageEndpointBackoffUntilMs = 0L
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -189,6 +203,8 @@ class GloryDashboardActivity : ComponentActivity() {
                         connectedSinceMs = 0L
                         elapsedSeconds = 0L
                         realTunnelDelayText = null
+                        GloryTrafficTracker.onSessionStopped()
+                        syncPendingTrafficToPanel(force = true)
                     }
                 }
 
@@ -200,8 +216,10 @@ class GloryDashboardActivity : ComponentActivity() {
                     isConnected = true
                     connectedSinceMs = System.currentTimeMillis()
                     elapsedSeconds = 0L
+                    liveSessionBytes = 0L
                     realTunnelDelayText = null
                     coreErrorBanner = null
+                    GloryTrafficTracker.onSessionStarted(Process.myUid())
                     mainHandler.postDelayed({
                         if (isConnected) GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
                     }, 1000L)
@@ -218,6 +236,7 @@ class GloryDashboardActivity : ComponentActivity() {
                     connectedSinceMs = 0L
                     elapsedSeconds = 0L
                     realTunnelDelayText = null
+                    GloryTrafficTracker.onSessionStopped()
                     coreErrorBanner = reason
                 }
 
@@ -230,6 +249,8 @@ class GloryDashboardActivity : ComponentActivity() {
                     if (!isRestarting) {
                         mainHandler.removeCallbacks(connectTimeoutWatchdog)
                         isConnecting = false
+                        GloryTrafficTracker.onSessionStopped()
+                        syncPendingTrafficToPanel(force = true)
                     }
                 }
 
@@ -262,9 +283,39 @@ class GloryDashboardActivity : ComponentActivity() {
 
     private val timerTicker = object : Runnable {
         override fun run() {
+            val now = System.currentTimeMillis()
             if (isConnected && connectedSinceMs > 0L) {
-                elapsedSeconds = ((System.currentTimeMillis() - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                elapsedSeconds = ((now - connectedSinceMs) / 1000L).coerceAtLeast(0L)
+                GloryTrafficTracker.sampleUidFallbackIfNeeded(Process.myUid(), isConnected = true)
             }
+            liveSessionBytes = GloryTrafficTracker.getSessionBytes()
+            pendingTrafficBytes = GloryTrafficTracker.getPendingBytes()
+
+            // Enforce local quota ceiling if subscription has finite GB limit
+            val currentSub = subInfo
+            if (isConnected && currentSub != null && !currentSub.isUnlimitedQuota) {
+                val limitBytes = (currentSub.totalGB * 1_073_741_824.0).toLong()
+                if (limitBytes > 0L && (currentSub.usedBytes + pendingTrafficBytes) >= limitBytes) {
+                    GloryDiagnosticsLog.log("QUOTA", "Data quota exhausted locally -> disconnecting", GloryLogLevel.WARN)
+                    GlorySubscriptionBridge.stopV2Ray(this@GloryDashboardActivity)
+                    isConnected = false
+                    isConnecting = false
+                    coreErrorBanner = if (isPersian) {
+                        "حجم اشتراک شما به پایان رسیده است."
+                    } else {
+                        "Your data quota has been reached."
+                    }
+                    syncPendingTrafficToPanel(force = true)
+                }
+            }
+
+            // Periodic sync every 60s or when >= 2 MB accumulated
+            if (pendingTrafficBytes > 0L &&
+                (now - lastUsageSyncMs >= 60_000L || pendingTrafficBytes >= 2L * 1024L * 1024L)
+            ) {
+                syncPendingTrafficToPanel(force = false)
+            }
+
             mainHandler.postDelayed(this, 1000L)
         }
     }
@@ -295,6 +346,10 @@ class GloryDashboardActivity : ComponentActivity() {
         isPersian = GlorySessionPrefs.isPersian(this)
         isDark = GlorySessionPrefs.isDarkMode(this)
         autoBestServer = GlorySessionPrefs.isAutoBestServer(this)
+        bypassIran = GlorySessionPrefs.isBypassIran(this)
+        pinnedServerKeys = GlorySessionPrefs.getPinnedServerKeys(this)
+        pendingTrafficBytes = GloryTrafficTracker.getPendingBytes()
+        liveSessionBytes = GloryTrafficTracker.getSessionBytes()
         applySystemBars(isDark)
         loadSplitTunnelState()
 
@@ -333,6 +388,10 @@ class GloryDashboardActivity : ComponentActivity() {
                             servers = servers,
                             selectedGuid = selectedGuid,
                             autoBestServer = autoBestServer,
+                            bypassIran = bypassIran,
+                            pinnedServerKeys = pinnedServerKeys,
+                            liveSessionBytes = liveSessionBytes,
+                            pendingTrafficBytes = pendingTrafficBytes,
                             isConnected = isConnected,
                             isConnecting = isConnecting,
                             isRefreshing = isRefreshing,
@@ -345,6 +404,8 @@ class GloryDashboardActivity : ComponentActivity() {
                             hasLogErrors = liveLogs.any { it.level == GloryLogLevel.ERROR },
                             onToggleConnection = { toggleConnection() },
                             onBestServerClick = { connectToBestServer() },
+                            onToggleBypassIran = { enabled -> toggleBypassIran(enabled) },
+                            onTogglePinServer = { pinKey -> togglePinServer(pinKey) },
                             onSelectServer = { guid -> onSelectManualServer(guid) },
                             onTestAllPings = { runConcurrentPingAndSort(autoSelectBest = autoBestServer) },
                             onTestSinglePing = { guid -> pingSingleServer(guid) },
@@ -359,7 +420,13 @@ class GloryDashboardActivity : ComponentActivity() {
                                 }
                             },
                             onRefreshSub = { refreshFromCloudflare() },
-                            onCopySubLink = { copyText("GloryVPN Sub", activeSub.subUrl, if (isPersian) "لینک اشتراک کپی شد" else "Subscription link copied") },
+                            onCopySubLink = {
+                                copyText(
+                                    "GloryVPN Sub",
+                                    activeSub.subUrl,
+                                    if (isPersian) "لینک اشتراک کپی شد" else "Subscription link copied"
+                                )
+                            },
                             onOpenLogs = {
                                 runBg {
                                     val health = GloryDiagnosticsLog.inspectHealth(this)
@@ -480,12 +547,126 @@ class GloryDashboardActivity : ComponentActivity() {
         GlorySubscriptionBridge.registerUiClient(this)
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (pendingTrafficBytes > 0L) {
+            syncPendingTrafficToPanel(force = false)
+        }
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacks(timerTicker)
         mainHandler.removeCallbacks(connectTimeoutWatchdog)
         unregisterDaemonReceiver()
         ioExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun syncPendingTrafficToPanel(force: Boolean) {
+        val activeSub = subInfo ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now < usageEndpointBackoffUntilMs) return
+        if (!usageSyncInFlight.compareAndSet(false, true)) return
+
+        val batch = GloryTrafficTracker.snapshotPendingBatch()
+        if (batch == null || batch.totalBytes < (if (force) 1L else 64L * 1024L)) {
+            usageSyncInFlight.set(false)
+            return
+        }
+
+        lastUsageSyncMs = now
+        val deviceId = GlorySessionPrefs.getOrCreateDeviceId(this)
+        val appVersion = BuildConfig.VERSION_NAME
+
+        runBg {
+            try {
+                when (
+                    val res = GloryCloudflareClient.reportTrafficUsage(
+                        panelOrigin = activeSub.panelOrigin,
+                        token = activeSub.token,
+                        txBytes = batch.txBytes,
+                        rxBytes = batch.rxBytes,
+                        batchId = batch.batchId,
+                        deviceId = deviceId,
+                        appVersion = appVersion
+                    )
+                ) {
+                    is GloryUsageSyncResult.Synced -> {
+                        GloryTrafficTracker.commitSyncedBatch(batch.batchId, batch.txBytes, batch.rxBytes)
+                        val updatedUsed = if (res.usedBytes >= 0L) res.usedBytes else (activeSub.usedBytes + batch.totalBytes)
+                        val updatedTotal = if (res.totalGB >= 0.0) res.totalGB else activeSub.totalGB
+                        GlorySessionPrefs.updateUsageCache(this, updatedUsed, updatedTotal)
+                        GloryDiagnosticsLog.log(
+                            "USAGE",
+                            "Synced ${GloryJalali.formatBytes(batch.totalBytes, false)} -> panel total=${GloryJalali.formatBytes(updatedUsed, false)}",
+                            GloryLogLevel.SUCCESS
+                        )
+                        runUi {
+                            subInfo = subInfo?.copy(usedBytes = updatedUsed, totalGB = updatedTotal)
+                            pendingTrafficBytes = GloryTrafficTracker.getPendingBytes()
+                            if (res.quotaExceeded && isConnected) {
+                                GlorySubscriptionBridge.stopV2Ray(this)
+                                isConnected = false
+                                isConnecting = false
+                                coreErrorBanner = res.serverMessage ?: if (isPersian) {
+                                    "حجم اشتراک شما به پایان رسیده است."
+                                } else {
+                                    "Your subscription quota is exhausted."
+                                }
+                            }
+                        }
+                    }
+
+                    is GloryUsageSyncResult.EndpointNotEnabledYet -> {
+                        // Panel does not yet expose POST /api/app/usage/{token}; back off silently for 15 minutes
+                        usageEndpointBackoffUntilMs = System.currentTimeMillis() + 15L * 60L * 1000L
+                    }
+
+                    is GloryUsageSyncResult.Rejected -> {
+                        GloryDiagnosticsLog.log("USAGE", "Panel rejected usage report: ${res.reason}", GloryLogLevel.ERROR)
+                        runUi {
+                            if (isConnected) {
+                                GlorySubscriptionBridge.stopV2Ray(this)
+                                isConnected = false
+                                isConnecting = false
+                            }
+                            coreErrorBanner = res.reason
+                        }
+                    }
+
+                    is GloryUsageSyncResult.NetworkError -> {
+                        // Keep pending bytes and activeBatchId intact for next retry
+                        GloryDiagnosticsLog.log("USAGE", "Usage sync deferred: ${res.detail}", GloryLogLevel.WARN)
+                    }
+                }
+            } finally {
+                usageSyncInFlight.set(false)
+            }
+        }
+    }
+
+    private fun toggleBypassIran(enabled: Boolean) {
+        bypassIran = enabled
+        GlorySessionPrefs.setBypassIran(this, enabled)
+        GlorySubscriptionBridge.applyIranBypassRules(enabled)
+        Toast.makeText(
+            this,
+            if (enabled) {
+                if (isPersian) "دور زدن سایت‌ها و آی‌پی‌های ایران فعال شد" else "Bypass Iran enabled"
+            } else {
+                if (isPersian) "دور زدن سایت‌های ایران غیرفعال شد" else "Bypass Iran disabled"
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+        if (isConnected) {
+            triggerDaemonRestart()
+        }
+    }
+
+    private fun togglePinServer(stablePinKey: String) {
+        val updatedPins = GlorySessionPrefs.togglePinnedServer(this, stablePinKey)
+        pinnedServerKeys = updatedPins
+        servers = GlorySubscriptionBridge.sortNodesByPing(servers, updatedPins)
     }
 
     private fun runBg(task: () -> Unit) {
@@ -562,7 +743,7 @@ class GloryDashboardActivity : ComponentActivity() {
     }
 
     private fun reloadServersAndAutoPing() {
-        val loaded = GlorySubscriptionBridge.listServers()
+        val loaded = GlorySubscriptionBridge.sortNodesByPing(GlorySubscriptionBridge.listServers(), pinnedServerKeys)
         servers = loaded
         selectedGuid = GlorySubscriptionBridge.getSelectedServerGuid() ?: loaded.firstOrNull()?.guid
         if (loaded.isNotEmpty()) {
@@ -593,8 +774,8 @@ class GloryDashboardActivity : ComponentActivity() {
                     val updated = snapshot.map { n ->
                         n.copy(pingMs = results[n.guid] ?: -1, isTestingPing = false)
                     }
-                    val sorted = GlorySubscriptionBridge.sortNodesByPing(updated)
-                    val fastest = sorted.firstOrNull { (it.pingMs ?: -1) > 0 }
+                    val sorted = GlorySubscriptionBridge.sortNodesByPing(updated, pinnedServerKeys)
+                    val fastest = GlorySubscriptionBridge.findFastestNode(sorted)
                     runUi {
                         servers = sorted
                         isTestingPings = false
@@ -623,7 +804,7 @@ class GloryDashboardActivity : ComponentActivity() {
             val ping = GloryCloudflareClient.measureTcpPing(target.host, target.port)
             runUi {
                 val updated = servers.map { if (it.guid == guid) it.copy(pingMs = ping, isTestingPing = false) else it }
-                servers = GlorySubscriptionBridge.sortNodesByPing(updated)
+                servers = GlorySubscriptionBridge.sortNodesByPing(updated, pinnedServerKeys)
             }
         }
     }
@@ -641,7 +822,7 @@ class GloryDashboardActivity : ComponentActivity() {
     private fun connectToBestServer() {
         autoBestServer = true
         GlorySessionPrefs.setAutoBestServer(this, true)
-        val fastest = servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+        val fastest = GlorySubscriptionBridge.findFastestNode(servers)
         if (fastest != null) {
             selectedGuid = fastest.guid
             GlorySubscriptionBridge.selectServer(fastest.guid)
@@ -653,7 +834,7 @@ class GloryDashboardActivity : ComponentActivity() {
             }
         } else {
             runConcurrentPingAndSort(autoSelectBest = true) {
-                val found = servers.firstOrNull { (it.pingMs ?: -1) > 0 } ?: servers.firstOrNull()
+                val found = GlorySubscriptionBridge.findFastestNode(servers) ?: servers.firstOrNull()
                 if (found != null) {
                     selectedGuid = found.guid
                     GlorySubscriptionBridge.selectServer(found.guid)
@@ -682,6 +863,8 @@ class GloryDashboardActivity : ComponentActivity() {
             connectedSinceMs = 0L
             elapsedSeconds = 0L
             realTunnelDelayText = null
+            GloryTrafficTracker.onSessionStopped()
+            syncPendingTrafficToPanel(force = true)
             return
         }
         startConnectFlow()
@@ -697,8 +880,22 @@ class GloryDashboardActivity : ComponentActivity() {
             return
         }
 
+        // Check quota before connecting
+        val currentSub = subInfo
+        if (currentSub != null && !currentSub.isUnlimitedQuota) {
+            val limitBytes = (currentSub.totalGB * 1_073_741_824.0).toLong()
+            if (limitBytes > 0L && (currentSub.usedBytes + pendingTrafficBytes) >= limitBytes) {
+                coreErrorBanner = if (isPersian) {
+                    "حجم اشتراک شما به پایان رسیده است."
+                } else {
+                    "Your data quota has been exhausted."
+                }
+                return
+            }
+        }
+
         if (autoBestServer) {
-            val fastest = servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+            val fastest = GlorySubscriptionBridge.findFastestNode(servers)
             if (fastest != null) {
                 selectedGuid = fastest.guid
                 GlorySubscriptionBridge.selectServer(fastest.guid)
@@ -756,6 +953,23 @@ class GloryDashboardActivity : ComponentActivity() {
         val parts = GloryPanelParts(currentSub.panelOrigin, currentSub.token, currentSub.subUrl)
 
         runBg {
+            // Try flushing pending usage first so panel returns up-to-date usedBytes
+            val pendingBatch = GloryTrafficTracker.snapshotPendingBatch()
+            if (pendingBatch != null && pendingBatch.totalBytes > 0L) {
+                val syncRes = GloryCloudflareClient.reportTrafficUsage(
+                    panelOrigin = currentSub.panelOrigin,
+                    token = currentSub.token,
+                    txBytes = pendingBatch.txBytes,
+                    rxBytes = pendingBatch.rxBytes,
+                    batchId = pendingBatch.batchId,
+                    deviceId = GlorySessionPrefs.getOrCreateDeviceId(this),
+                    appVersion = BuildConfig.VERSION_NAME
+                )
+                if (syncRes is GloryUsageSyncResult.Synced) {
+                    GloryTrafficTracker.commitSyncedBatch(pendingBatch.batchId, pendingBatch.txBytes, pendingBatch.rxBytes)
+                }
+            }
+
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
                     GlorySessionPrefs.save(this, res.info)
@@ -763,6 +977,7 @@ class GloryDashboardActivity : ComponentActivity() {
                     runUi {
                         isRefreshing = false
                         subInfo = res.info
+                        pendingTrafficBytes = GloryTrafficTracker.getPendingBytes()
                         reloadServersAndAutoPing()
                         Toast.makeText(
                             this,
@@ -817,6 +1032,10 @@ private fun GloryHomeScaffold(
     servers: List<GloryV2rayNode>,
     selectedGuid: String?,
     autoBestServer: Boolean,
+    bypassIran: Boolean,
+    pinnedServerKeys: Set<String>,
+    liveSessionBytes: Long,
+    pendingTrafficBytes: Long,
     isConnected: Boolean,
     isConnecting: Boolean,
     isRefreshing: Boolean,
@@ -829,6 +1048,8 @@ private fun GloryHomeScaffold(
     hasLogErrors: Boolean,
     onToggleConnection: () -> Unit,
     onBestServerClick: () -> Unit,
+    onToggleBypassIran: (Boolean) -> Unit,
+    onTogglePinServer: (String) -> Unit,
     onSelectServer: (String) -> Unit,
     onTestAllPings: () -> Unit,
     onTestSinglePing: (String) -> Unit,
@@ -846,7 +1067,7 @@ private fun GloryHomeScaffold(
     val palette = LocalGloryPalette.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val fastestServer = remember(servers) { servers.firstOrNull { (it.pingMs ?: -1) > 0 } }
+    val fastestServer = remember(servers) { GlorySubscriptionBridge.findFastestNode(servers) }
     val selectedNode = remember(servers, selectedGuid) { servers.firstOrNull { it.guid == selectedGuid } ?: servers.firstOrNull() }
 
     val spinAnim = rememberInfiniteTransition(label = "sync_spin")
@@ -863,6 +1084,9 @@ private fun GloryHomeScaffold(
             GloryProductionDrawer(
                 isPersian = isPersian,
                 sub = sub,
+                bypassIran = bypassIran,
+                liveSessionBytes = liveSessionBytes,
+                pendingTrafficBytes = pendingTrafficBytes,
                 splitEnabled = splitEnabled,
                 splitCount = splitCount,
                 hasLogErrors = hasLogErrors,
@@ -870,6 +1094,7 @@ private fun GloryHomeScaffold(
                     onCopySubLink()
                     scope.launch { drawerState.close() }
                 },
+                onToggleBypassIran = onToggleBypassIran,
                 onOpenSplitTunneling = {
                     scope.launch { drawerState.close() }
                     onOpenSplitTunneling()
@@ -906,7 +1131,7 @@ private fun GloryHomeScaffold(
                         .fillMaxSize()
                         .widthIn(max = 600.dp),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // Top Bar
                     item(key = "top_bar") {
@@ -917,7 +1142,8 @@ private fun GloryHomeScaffold(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -940,10 +1166,11 @@ private fun GloryHomeScaffold(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (isPersian) "مشترک: ${sub.username}" else "Plan: ${sub.username}",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = sub.username,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = palette.emerald,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -983,6 +1210,16 @@ private fun GloryHomeScaffold(
                         }
                     }
 
+                    // Compact Subscriber Summary Strip (Exact Persian Expiry Date + Live Traffic Usage)
+                    item(key = "subscriber_strip") {
+                        ProdSubscriberSummaryStrip(
+                            isPersian = isPersian,
+                            sub = sub,
+                            pendingTrafficBytes = pendingTrafficBytes,
+                            onOpenDrawer = { scope.launch { drawerState.open() } }
+                        )
+                    }
+
                     // Core error banner (tappable -> opens Logs)
                     item(key = "error_banner") {
                         AnimatedVisibility(visible = !coreErrorBanner.isNullOrBlank(), enter = fadeIn(), exit = fadeOut()) {
@@ -1020,6 +1257,7 @@ private fun GloryHomeScaffold(
                             isConnected = isConnected,
                             isConnecting = isConnecting,
                             elapsedSeconds = elapsedSeconds,
+                            liveSessionBytes = liveSessionBytes,
                             realDelayText = realDelayText,
                             selectedNode = selectedNode,
                             autoBestActive = autoBestServer,
@@ -1101,6 +1339,80 @@ private fun GloryHomeScaffold(
                         }
                     }
 
+                    // Quick Bypass Iran Card
+                    item(key = "bypass_iran_card") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { onToggleBypassIran(!bypassIran) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.card,
+                            border = BorderStroke(
+                                1.dp,
+                                if (bypassIran) palette.emerald.copy(alpha = 0.45f) else palette.border
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(if (bypassIran) palette.emeraldContainer else palette.elevated),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = GloryIcons.Shield,
+                                            contentDescription = null,
+                                            tint = if (bypassIran) palette.emerald else palette.textMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = if (isPersian) "دور زدن خودکار سایت‌ها و آی‌پی‌های ایران" else "Auto-Bypass Iran Sites & IPs",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (bypassIran) {
+                                                if (isPersian) "فعال • بانک‌ها و سایت‌های داخلی مستقیم وصل می‌شوند" else "Active • .ir & Iranian IPs connect directly"
+                                            } else {
+                                                if (isPersian) "خاموش • تمام ترافیک از VPN عبور می‌کند" else "Off • All traffic routes through VPN"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (bypassIran) palette.emerald else palette.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = bypassIran,
+                                    onCheckedChange = onToggleBypassIran,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = palette.onAccent,
+                                        checkedTrackColor = palette.emerald
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     // Servers Header
                     item(key = "servers_header") {
                         Row(
@@ -1121,7 +1433,7 @@ private fun GloryHomeScaffold(
                                     )
                                     Surface(shape = RoundedCornerShape(50), color = palette.elevated) {
                                         Text(
-                                            text = servers.size.toString(),
+                                            text = if (isPersian) GloryJalali.toPersianDigits(servers.size.toString()) else servers.size.toString(),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = palette.accent,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1129,7 +1441,7 @@ private fun GloryHomeScaffold(
                                     }
                                 }
                                 Text(
-                                    text = if (isPersian) "مرتب‌شده بر اساس کم‌ترین پینگ" else "Sorted by lowest latency",
+                                    text = if (isPersian) "پین‌شده‌ها در بالا • مرتب بر اساس پینگ" else "Pinned first • sorted by lowest latency",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSubtle
                                 )
@@ -1194,15 +1506,18 @@ private fun GloryHomeScaffold(
                             }
                         }
                     } else {
-                        itemsIndexed(servers, key = { _, n -> n.guid }) { idx, node ->
+                        items(servers, key = { it.guid }) { node ->
                             val isSelected = node.guid == selectedNode?.guid
-                            val isFastest = idx == 0 && (node.pingMs ?: -1) > 0
+                            val isPinned = node.stablePinKey in pinnedServerKeys
+                            val isFastest = fastestServer != null && node.guid == fastestServer.guid
                             ProdServerCard(
                                 isPersian = isPersian,
                                 node = node,
                                 isSelected = isSelected,
+                                isPinned = isPinned,
                                 isFastest = isFastest,
                                 onSelect = { onSelectServer(node.guid) },
+                                onTogglePin = { onTogglePinServer(node.stablePinKey) },
                                 onPingClick = { onTestSinglePing(node.guid) }
                             )
                         }
@@ -1216,11 +1531,103 @@ private fun GloryHomeScaffold(
 }
 
 @Composable
+private fun ProdSubscriberSummaryStrip(
+    isPersian: Boolean,
+    sub: GlorySubInfo,
+    pendingTrafficBytes: Long,
+    onOpenDrawer: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    val expireStr = GloryJalali.formatExpireDate(sub.expireAt, isPersian)
+    val effectiveUsed = (sub.usedBytes + pendingTrafficBytes).coerceAtLeast(0L)
+    val usedStr = GloryJalali.formatBytes(effectiveUsed, isPersian)
+    val quotaText = if (sub.isUnlimitedQuota) {
+        if (isPersian) "$usedStr / نامحدود" else "$usedStr / Unlimited"
+    } else {
+        val totalFmt = if (sub.totalGB % 1.0 == 0.0) sub.totalGB.toInt().toString() else String.format(Locale.US, "%.1f", sub.totalGB)
+        val totalDisp = if (isPersian) GloryJalali.toPersianDigits("$totalFmt GB") else "$totalFmt GB"
+        "$usedStr / $totalDisp"
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenDrawer),
+            shape = RoundedCornerShape(16.dp),
+            color = palette.card,
+            border = BorderStroke(1.dp, palette.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(imageVector = GloryIcons.Calendar, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isPersian) "تاریخ انقضا" else "Expires",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = expireStr,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenDrawer),
+            shape = RoundedCornerShape(16.dp),
+            color = palette.card,
+            border = BorderStroke(1.dp, palette.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(imageVector = GloryIcons.DataUsage, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isPersian) "حجم مصرفی" else "Data Used",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = quotaText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = palette.emerald,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ProdHeroConnectOrb(
     isPersian: Boolean,
     isConnected: Boolean,
     isConnecting: Boolean,
     elapsedSeconds: Long,
+    liveSessionBytes: Long,
     realDelayText: String?,
     selectedNode: GloryV2rayNode?,
     autoBestActive: Boolean,
@@ -1249,10 +1656,10 @@ private fun ProdHeroConnectOrb(
     )
 
     Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(modifier = Modifier.size(206.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(200.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 if (size.minDimension <= 0f) return@Canvas
                 val radius = ((size.minDimension / 2f) * if (isConnected || isConnecting) pulse else 0.94f)
@@ -1273,7 +1680,7 @@ private fun ProdHeroConnectOrb(
 
             Surface(
                 modifier = Modifier
-                    .size(142.dp)
+                    .size(138.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onToggle),
                 shape = CircleShape,
@@ -1290,13 +1697,13 @@ private fun ProdHeroConnectOrb(
                     if (isConnecting) {
                         CircularProgressIndicator(color = accent, strokeWidth = 3.5.dp, modifier = Modifier.size(46.dp))
                     } else {
-                        Icon(imageVector = GloryIcons.Power, contentDescription = "Power", tint = accent, modifier = Modifier.size(54.dp))
+                        Icon(imageVector = GloryIcons.Power, contentDescription = "Power", tint = accent, modifier = Modifier.size(52.dp))
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(2.dp))
 
         Text(
             text = when {
@@ -1315,11 +1722,12 @@ private fun ProdHeroConnectOrb(
             val m = (elapsedSeconds % 3600) / 60
             val s = elapsedSeconds % 60
             val clock = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
-            val delayPart = realDelayText?.let { "  •  $it" } ?: if (isPersian) "  •  لمس برای تست تاخیر" else "  •  Tap to test"
+            val sessionPart = if (liveSessionBytes > 0L) "  •  ${GloryJalali.formatBytes(liveSessionBytes, isPersian)}" else ""
+            val delayPart = realDelayText?.let { "  •  $it" } ?: if (isPersian) "  •  تست تاخیر" else "  •  Tap delay"
             Text(
-                text = "$clock$delayPart",
+                text = "$clock$sessionPart$delayPart",
                 fontFamily = GloryMonoFont,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.emerald,
                 modifier = Modifier
@@ -1375,8 +1783,10 @@ private fun ProdServerCard(
     isPersian: Boolean,
     node: GloryV2rayNode,
     isSelected: Boolean,
+    isPinned: Boolean,
     isFastest: Boolean,
     onSelect: () -> Unit,
+    onTogglePin: () -> Unit,
     onPingClick: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
@@ -1387,24 +1797,31 @@ private fun ProdServerCard(
             .clickable(onClick = onSelect),
         shape = RoundedCornerShape(18.dp),
         color = if (isSelected) palette.accentContainer.copy(alpha = 0.65f) else palette.card,
-        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) palette.accent else palette.border),
+        border = BorderStroke(
+            if (isSelected) 1.5.dp else 1.dp,
+            when {
+                isSelected -> palette.accent
+                isPinned -> palette.amber.copy(alpha = 0.45f)
+                else -> palette.border
+            }
+        ),
         shadowElevation = if (palette.isDark) 0.dp else 2.dp
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(10.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) palette.accent else palette.border)
+                        .background(if (isSelected) palette.accent else if (isPinned) palette.amber else palette.border)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1429,6 +1846,16 @@ private fun ProdServerCard(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        if (isPinned) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = palette.amberContainer) {
+                                Text(
+                                    text = if (isPersian) "پین‌شده" else "Pinned",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.amber,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (isFastest) {
                             Surface(shape = RoundedCornerShape(6.dp), color = palette.emeraldContainer) {
                                 Text(
@@ -1439,7 +1866,7 @@ private fun ProdServerCard(
                                 )
                             }
                         }
-                        if (node.transport.isNotBlank()) {
+                        if (node.transport.isNotBlank() && !isPinned) {
                             Text(
                                 text = node.transport,
                                 style = MaterialTheme.typography.labelSmall,
@@ -1452,35 +1879,48 @@ private fun ProdServerCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onTogglePin) {
+                    Icon(
+                        imageVector = if (isPinned) GloryIcons.PinFilled else GloryIcons.PinOutline,
+                        contentDescription = if (isPinned) {
+                            if (isPersian) "حذف پین" else "Unpin"
+                        } else {
+                            if (isPersian) "پین سرور" else "Pin"
+                        },
+                        tint = if (isPinned) palette.amber else palette.textSubtle,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
-            Surface(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onPingClick),
-                shape = RoundedCornerShape(10.dp),
-                color = palette.elevated,
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        node.isTestingPing -> CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                        node.pingMs == null -> Text("-- ms", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
-                        node.pingMs < 0 -> Text(if (isPersian) "ناموفق" else "Timeout", style = MaterialTheme.typography.labelSmall, color = palette.crimson)
-                        else -> {
-                            val pingColor = when {
-                                node.pingMs < 180 -> palette.emerald
-                                node.pingMs < 450 -> palette.amber
-                                else -> palette.crimson
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onPingClick),
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.elevated,
+                    border = BorderStroke(1.dp, palette.border)
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            node.isTestingPing -> CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            node.pingMs == null -> Text("-- ms", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                            node.pingMs < 0 -> Text(if (isPersian) "ناموفق" else "Timeout", style = MaterialTheme.typography.labelSmall, color = palette.crimson)
+                            else -> {
+                                val pingColor = when {
+                                    node.pingMs < 180 -> palette.emerald
+                                    node.pingMs < 450 -> palette.amber
+                                    else -> palette.crimson
+                                }
+                                Text(
+                                    text = "${node.pingMs} ms",
+                                    fontFamily = GloryMonoFont,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = pingColor
+                                )
                             }
-                            Text(
-                                text = "${node.pingMs} ms",
-                                fontFamily = GloryMonoFont,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = pingColor
-                            )
                         }
                     }
                 }

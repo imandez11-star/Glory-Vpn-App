@@ -98,10 +98,14 @@ data class GloryInstalledApp(
 fun GloryProductionDrawer(
     isPersian: Boolean,
     sub: GlorySubInfo,
+    bypassIran: Boolean,
+    liveSessionBytes: Long,
+    pendingTrafficBytes: Long,
     splitEnabled: Boolean,
     splitCount: Int,
     hasLogErrors: Boolean,
     onCopySubLink: () -> Unit,
+    onToggleBypassIran: (Boolean) -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenCoreSettings: () -> Unit,
@@ -113,7 +117,7 @@ fun GloryProductionDrawer(
 
     ModalDrawerSheet(
         modifier = Modifier
-            .width(314.dp)
+            .width(316.dp)
             .fillMaxHeight(),
         drawerContainerColor = palette.surface,
         drawerContentColor = palette.textPrimary,
@@ -209,7 +213,7 @@ fun GloryProductionDrawer(
                             }
                             Column {
                                 Text(
-                                    text = if (isPersian) "مشترک" else "Subscriber",
+                                    text = if (isPersian) "نام مشترک" else "Subscriber",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textMuted
                                 )
@@ -235,55 +239,123 @@ fun GloryProductionDrawer(
 
                     HorizontalDivider(color = palette.border)
 
-                    val isUnlimited = sub.expireAt <= 0L || sub.daysLeft >= 999
-                    val lowDays = !isUnlimited && sub.daysLeft <= 3
-                    val daysValue = if (isUnlimited) {
-                        if (isPersian) "نامحدود" else "Unlimited"
-                    } else {
-                        if (isPersian) "${sub.daysLeft} روز" else "${sub.daysLeft} days"
-                    }
+                    val isUnlimitedTime = sub.expireAt <= 0L && sub.daysLeft >= 999
+                    val lowDays = !isUnlimitedTime && sub.daysLeft <= 3
+                    val remainingStr = GloryJalali.formatRemainingDuration(sub.expireAt, sub.daysLeft, isPersian)
                     DrawerInfoRow(
                         label = if (isPersian) "اعتبار باقی‌مانده" else "Time Left",
-                        value = daysValue,
+                        value = remainingStr,
                         valueColor = if (lowDays) palette.amber else palette.textPrimary
                     )
 
-                    val expireStr = if (isUnlimited) {
-                        if (isPersian) "نامحدود" else "Unlimited"
+                    val expireStr = GloryJalali.formatExpireDate(sub.expireAt, isPersian)
+                    DrawerInfoRow(
+                        label = if (isPersian) "تاریخ انقضا (شمسی)" else "Expires On",
+                        value = expireStr,
+                        valueColor = palette.accent
+                    )
+
+                    val effectiveUsed = (sub.usedBytes + pendingTrafficBytes).coerceAtLeast(0L)
+                    val totalBytes = (sub.totalGB * 1_073_741_824.0).toLong().coerceAtLeast(0L)
+                    val progress = if (sub.isUnlimitedQuota || totalBytes <= 0L) {
+                        0f
                     } else {
-                        try {
-                            SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(sub.expireAt))
-                        } catch (_: Exception) {
-                            "-"
-                        }
+                        (effectiveUsed.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    }
+                    val totalFmt = if (sub.totalGB % 1.0 == 0.0) {
+                        sub.totalGB.toInt().toString()
+                    } else {
+                        String.format(Locale.US, "%.1f", sub.totalGB)
+                    }
+                    val quotaValue = if (sub.isUnlimitedQuota) {
+                        val usedFmt = GloryJalali.formatBytes(effectiveUsed, isPersian)
+                        if (isPersian) "$usedFmt / نامحدود" else "$usedFmt / Unlimited"
+                    } else {
+                        val usedFmt = GloryJalali.formatBytes(effectiveUsed, isPersian)
+                        val totalDisp = if (isPersian) GloryJalali.toPersianDigits("$totalFmt GB") else "$totalFmt GB"
+                        "$usedFmt / $totalDisp"
                     }
                     DrawerInfoRow(
-                        label = if (isPersian) "تاریخ انقضا" else "Expires On",
-                        value = expireStr,
-                        valueColor = palette.textPrimary,
-                        mono = true
-                    )
-
-                    val usedGb = sub.usedBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-                    val totalBytes = (sub.totalGB * 1024.0 * 1024.0 * 1024.0).toLong().coerceAtLeast(0L)
-                    val progress = if (totalBytes <= 0L) 0f else (sub.usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                    val totalFmt = if (sub.totalGB % 1.0 == 0.0) sub.totalGB.toInt().toString() else String.format(Locale.US, "%.1f", sub.totalGB)
-                    DrawerInfoRow(
                         label = if (isPersian) "حجم مصرفی" else "Data Quota",
-                        value = String.format(Locale.US, "%.1f / %s GB", usedGb, totalFmt),
-                        valueColor = palette.emerald,
-                        mono = true
+                        value = quotaValue,
+                        valueColor = if (progress > 0.9f) palette.crimson else palette.emerald
                     )
 
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = if (progress > 0.85f) palette.amber else palette.accent,
-                        trackColor = palette.elevated,
-                        strokeCap = StrokeCap.Round
+                    if (!sub.isUnlimitedQuota) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = if (progress > 0.85f) palette.amber else palette.accent,
+                            trackColor = palette.elevated,
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+
+                    if (liveSessionBytes > 0L) {
+                        DrawerInfoRow(
+                            label = if (isPersian) "مصرف نشست فعلی" else "This Session",
+                            value = GloryJalali.formatBytes(liveSessionBytes, isPersian),
+                            valueColor = palette.textMuted
+                        )
+                    }
+                }
+            }
+
+            // Bypass Iran Sites & IPs Toggle
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onToggleBypassIran(!bypassIran) },
+                shape = RoundedCornerShape(14.dp),
+                color = if (bypassIran) palette.emeraldContainer.copy(alpha = 0.55f) else palette.card,
+                border = BorderStroke(1.dp, if (bypassIran) palette.emerald.copy(alpha = 0.45f) else palette.border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = GloryIcons.Shield,
+                            contentDescription = null,
+                            tint = if (bypassIran) palette.emerald else palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = if (isPersian) "دور زدن سایت‌های ایران" else "Bypass Iran Sites & IPs",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isPersian) "اتصال مستقیم بانک‌ها و سایت‌های .ir" else "Direct routing for .ir & Iranian IPs",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = bypassIran,
+                        onCheckedChange = onToggleBypassIran,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.onAccent,
+                            checkedTrackColor = palette.emerald
+                        )
                     )
                 }
             }

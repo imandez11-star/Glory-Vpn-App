@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
 Glory VPN deterministic patcher for official 2dust/v2rayNG source tree.
-- Injects Glory VPN Jetpack Compose Material 3 Login Gate, Cloudflare API checker,
-  MMKV auto-import & Split Tunneling bridge, Navigation Drawer, Auto-Best Server,
+- Injects Glory VPN Jetpack Compose Material 3 Login Gate (minimal UI + QR Scanner),
+  Cloudflare API checker + client-side VPN traffic accounting (POST /api/app/usage/{token}),
+  exact Persian Jalali calendar, MMKV auto-import, native Bypass Iran routing rules,
+  Pinned Favorite Servers, Split Tunneling, Navigation Drawer, Auto-Best Server,
   Auto-Ping sorting, Dark/Light themes, and Live Logs & Diagnostics screens.
 - Bundles Vazirmatn, Space Grotesk, and JetBrains Mono fonts + banner & launcher icons
   using collision-free resource names.
 - Upgrades NotificationManager.kt for rich Glory VPN notification (chronometer, brand color,
-  clean speed formatting, and tap-to-open GloryDashboardActivity).
+  clean speed formatting, tap-to-open GloryDashboardActivity, and exact proxy traffic hook).
+- Patches versionCode / versionName monotonically so future APKs update seamlessly in-place.
 - Moves MAIN/LAUNCHER intent filter solely to GloryLoginActivity.
 """
 
+import argparse
 import re
 import shutil
-import sys
 from pathlib import Path
 
 
@@ -195,17 +198,26 @@ def patch_notification_manager(v2ray_app_dir: Path) -> None:
     if old_when in src:
         src = src.replace(old_when, new_when, 1)
 
-    # 3. Cleaner speed line formatting (▲ Upload • ▼ Download)
+    # 3. Cleaner speed line formatting + exact proxy-outbound traffic accounting hook
+    traffic_hook = (
+        '            try {\n'
+        '                com.v2ray.ang.glory.GloryTrafficTracker.recordDaemonProxySpeed(up.toLong(), down.toLong())\n'
+        '            } catch (_: Throwable) {\n'
+        '            }'
+    )
     old_speed = 'text.append("•  ${up.toLong().toSpeedString()}↑  ${down.toLong().toSpeedString()}↓\\n")'
-    new_speed = 'text.append("  ▲ ${up.toLong().toSpeedString()}  •  ▼ ${down.toLong().toSpeedString()}\\n")'
-    if old_speed in src:
+    new_speed = (
+        'text.append("  ▲ ${up.toLong().toSpeedString()}  •  ▼ ${down.toLong().toSpeedString()}\\n")\n'
+        + traffic_hook
+    )
+    if old_speed in src and "GloryTrafficTracker.recordDaemonProxySpeed" not in src:
         src = src.replace(old_speed, new_speed, 1)
 
     nm_path.write_text(src, encoding="utf-8")
-    print("[GloryPatch] Upgraded NotificationManager.kt -> Glory VPN title, live chronometer, accent color & speed UI")
+    print("[GloryPatch] Upgraded NotificationManager.kt -> Glory VPN UI + exact proxy traffic meter hook")
 
 
-def patch_gradle(app_dir: Path) -> None:
+def patch_gradle(app_dir: Path, version_code: int | None = None, version_name: str | None = None) -> None:
     gradle_kts = app_dir / "build.gradle.kts"
     gradle_groovy = app_dir / "build.gradle"
     target = gradle_kts if gradle_kts.exists() else gradle_groovy
@@ -215,8 +227,21 @@ def patch_gradle(app_dir: Path) -> None:
     text = target.read_text(encoding="utf-8")
     text = re.sub(r'applicationId\s*=\s*"com\.v2ray\.ang"', 'applicationId = "com.gloryvpn.client"', text)
     text = re.sub(r'applicationId\s+"com\.v2ray\.ang"', 'applicationId "com.gloryvpn.client"', text)
+
+    if version_code is not None and version_code > 0:
+        text = re.sub(r"(\bversionCode\s*=\s*)\d+", rf"\g<1>{version_code}", text, count=1)
+        text = re.sub(r"(\bversionCode\s+)\d+", rf"\g<1>{version_code}", text, count=1)
+
+    if version_name:
+        safe_name = version_name.replace('"', "").strip()
+        text = re.sub(r'(\bversionName\s*=\s*)"[^"]*"', rf'\g<1>"{safe_name}"', text, count=1)
+        text = re.sub(r'(\bversionName\s+)"[^"]*"', rf'\g<1>"{safe_name}"', text, count=1)
+
     target.write_text(text, encoding="utf-8")
-    print(f"[GloryPatch] Patched {target.name} (applicationId=com.gloryvpn.client; preserved native ABI splits)")
+    print(
+        f"[GloryPatch] Patched {target.name} "
+        f"(applicationId=com.gloryvpn.client, versionCode={version_code}, versionName={version_name}; preserved ABI splits)"
+    )
 
 
 def copy_glory_sources(repo_root: Path, v2ray_app_dir: Path) -> None:
@@ -234,12 +259,15 @@ def copy_glory_sources(repo_root: Path, v2ray_app_dir: Path) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) < 3:
-        print("Usage: apply_glory_patch.py <repo_root> <v2rayng_root>")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(description="Apply Glory VPN patch onto 2dust/v2rayNG source tree")
+    parser.add_argument("repo_root", help="Path to Glory VPN repository root")
+    parser.add_argument("v2rayng_root", help="Path to cloned 2dust/v2rayNG root")
+    parser.add_argument("--version-code", type=int, default=None, help="Monotonic integer versionCode for seamless upgrades")
+    parser.add_argument("--version-name", type=str, default=None, help="Semantic versionName string")
+    args = parser.parse_args()
 
-    repo_root = Path(sys.argv[1]).resolve()
-    v2ray_root = Path(sys.argv[2]).resolve()
+    repo_root = Path(args.repo_root).resolve()
+    v2ray_root = Path(args.v2rayng_root).resolve()
     v2ray_app_dir = v2ray_root / "V2rayNG" / "app"
     if not v2ray_app_dir.exists():
         v2ray_app_dir = v2ray_root / "app"
@@ -251,7 +279,7 @@ def main() -> None:
     patch_strings(v2ray_app_dir / "src" / "main" / "res")
     patch_manifest(v2ray_app_dir / "src" / "main" / "AndroidManifest.xml")
     patch_notification_manager(v2ray_app_dir)
-    patch_gradle(v2ray_app_dir)
+    patch_gradle(v2ray_app_dir, version_code=args.version_code, version_name=args.version_name)
     print("[GloryPatch] Glory VPN patch applied successfully!")
 
 

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DataUsage
@@ -62,23 +63,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.AppLanguage
 import com.example.model.SplitTunnelConfig
 import com.example.model.SubscriptionInfo
 import com.example.ui.strings.LocalGloryStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalGloryColors
 import com.example.ui.theme.SpaceGroteskFontFamily
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.example.util.GloryJalaliCalendar
 import java.util.Locale
 
 @Composable
 fun GloryDrawerContent(
+    language: AppLanguage,
     subscription: SubscriptionInfo,
+    effectiveUsedBytes: Long,
+    sessionTrafficBytes: Long,
+    bypassIran: Boolean,
     splitConfig: SplitTunnelConfig,
     hasLogErrors: Boolean,
     appVersionText: String,
     onCopySubLink: () -> Unit,
+    onToggleBypassIran: () -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenLogs: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -87,10 +93,11 @@ fun GloryDrawerContent(
 ) {
     val strings = LocalGloryStrings.current
     val palette = LocalGloryColors.current
+    val isPersian = language == AppLanguage.FA
 
     ModalDrawerSheet(
         modifier = Modifier
-            .width(312.dp)
+            .width(316.dp)
             .fillMaxHeight(),
         drawerContainerColor = palette.surface,
         drawerContentColor = palette.textPrimary,
@@ -149,7 +156,7 @@ fun GloryDrawerContent(
                 }
             }
 
-            // Subscriber Information Card (Username, Expiry Date, Days Left, Traffic Quota)
+            // Subscriber Information Card (Username, Exact Persian Jalali Expiry Date, Remaining Time, Live Traffic)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -174,7 +181,7 @@ fun GloryDrawerContent(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.accentContainer),
                                 contentAlignment = Alignment.Center
@@ -183,7 +190,7 @@ fun GloryDrawerContent(
                                     imageVector = Icons.Rounded.Person,
                                     contentDescription = null,
                                     tint = palette.accent,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             Column {
@@ -217,55 +224,134 @@ fun GloryDrawerContent(
 
                     HorizontalDivider(color = palette.border)
 
-                    // Remaining Time + Exact Expire Date
-                    val lowDays = !subscription.isUnlimitedTime && subscription.daysLeft <= 3
-                    val daysText = if (subscription.isUnlimitedTime) {
-                        strings.unlimitedLabel
-                    } else {
-                        "${subscription.daysLeft} ${strings.daysUnit}"
-                    }
+                    val lowDays = !subscription.isUnlimitedTime && subscription.daysLeft in 0..3
+                    val remainingText = GloryJalaliCalendar.formatRemainingDuration(
+                        expireAtRaw = subscription.expireAt,
+                        daysLeft = subscription.daysLeft,
+                        isPersian = isPersian,
+                        unlimitedLabel = strings.unlimitedLabel
+                    )
                     DrawerStatRow(
                         icon = Icons.Rounded.Schedule,
                         iconTint = if (lowDays) palette.amber else palette.accent,
                         label = strings.remainingTimeLabel,
-                        value = daysText,
+                        value = remainingText,
                         valueColor = if (lowDays) palette.amber else palette.textPrimary
                     )
 
-                    val expireDateStr = formatExpireDate(subscription.expireAt, strings.unlimitedLabel)
+                    val expireDateStr = GloryJalaliCalendar.formatExpireDate(
+                        expireAtRaw = subscription.expireAt,
+                        daysLeft = subscription.daysLeft,
+                        isPersian = isPersian,
+                        unlimitedLabel = strings.unlimitedLabel
+                    )
                     DrawerStatRow(
                         icon = Icons.Rounded.CalendarMonth,
-                        iconTint = palette.textMuted,
+                        iconTint = palette.emerald,
                         label = strings.expireDateLabel,
                         value = expireDateStr,
                         valueColor = palette.textPrimary
                     )
 
-                    // Traffic Quota
-                    val usedFmt = String.format(Locale.US, "%.1f", subscription.usedGB)
-                    val totalFmt = if (subscription.totalGB % 1.0 == 0.0) {
-                        subscription.totalGB.toInt().toString()
+                    val totalBytes = subscription.totalBytes
+                    val usedText = GloryJalaliCalendar.formatBytes(effectiveUsedBytes, isPersian)
+                    val quotaText = if (subscription.isUnlimitedQuota) {
+                        "$usedText / ${strings.unlimitedLabel}"
                     } else {
-                        String.format(Locale.US, "%.1f", subscription.totalGB)
+                        val totalFmt = if (subscription.totalGB % 1.0 == 0.0) {
+                            subscription.totalGB.toInt().toString()
+                        } else {
+                            String.format(Locale.US, "%.1f", subscription.totalGB)
+                        }
+                        val totalDisplay = if (isPersian) GloryJalaliCalendar.toPersianDigits("$totalFmt GB") else "$totalFmt GB"
+                        "$usedText / $totalDisplay"
                     }
                     DrawerStatRow(
                         icon = Icons.Rounded.DataUsage,
                         iconTint = palette.emerald,
                         label = strings.trafficUsageLabel,
-                        value = "$usedFmt / $totalFmt ${strings.gbUnit}",
-                        valueColor = palette.textPrimary,
-                        monospaceValue = true
+                        value = quotaText,
+                        valueColor = palette.textPrimary
                     )
 
-                    LinearProgressIndicator(
-                        progress = { subscription.usageProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = if (subscription.usageProgress > 0.85f) palette.amber else palette.accent,
-                        trackColor = palette.elevated,
-                        strokeCap = StrokeCap.Round
+                    if (sessionTrafficBytes > 0L) {
+                        Text(
+                            text = "${strings.sessionTrafficLabel}: ${GloryJalaliCalendar.formatBytes(sessionTrafficBytes, isPersian)} • ${strings.localTrackingNote}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSubtle
+                        )
+                    }
+
+                    val progress = if (totalBytes <= 0L) 0f else (effectiveUsedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    if (totalBytes > 0L) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                            color = if (progress > 0.85f) palette.amber else palette.accent,
+                            trackColor = palette.elevated,
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+
+            // Smart Routing: Bypass Iran Sites & IPs
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onToggleBypassIran)
+                    .testTag("drawer_bypass_iran_toggle"),
+                shape = RoundedCornerShape(14.dp),
+                color = if (bypassIran) palette.emeraldContainer.copy(alpha = 0.55f) else palette.card,
+                border = BorderStroke(1.dp, if (bypassIran) palette.emerald.copy(alpha = 0.55f) else palette.border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Public,
+                            contentDescription = null,
+                            tint = if (bypassIran) palette.emerald else palette.textMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = strings.bypassIranTitle,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = strings.bypassIranSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Switch(
+                        checked = bypassIran,
+                        onCheckedChange = { onToggleBypassIran() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = palette.onAccent,
+                            checkedTrackColor = palette.emerald
+                        )
                     )
                 }
             }
@@ -420,8 +506,7 @@ private fun DrawerStatRow(
     iconTint: Color,
     label: String,
     value: String,
-    valueColor: Color,
-    monospaceValue: Boolean = false
+    valueColor: Color
 ) {
     val palette = LocalGloryColors.current
     Row(
@@ -445,13 +530,13 @@ private fun DrawerStatRow(
                 color = palette.textMuted
             )
         }
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.labelLarge.copy(
-                fontFamily = if (monospaceValue) JetBrainsMonoFontFamily else MaterialTheme.typography.labelLarge.fontFamily,
-                fontWeight = FontWeight.Bold
-            ),
-            color = valueColor
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -520,15 +605,5 @@ private fun DrawerActionItem(
                 }
             }
         }
-    }
-}
-
-private fun formatExpireDate(expireAtMs: Long?, unlimitedLabel: String): String {
-    if (expireAtMs == null || expireAtMs <= 0L) return unlimitedLabel
-    return try {
-        val fmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
-        fmt.format(Date(expireAtMs))
-    } catch (_: Exception) {
-        unlimitedLabel
     }
 }

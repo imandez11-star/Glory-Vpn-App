@@ -146,6 +146,8 @@ class MainActivity : ComponentActivity() {
                                             viewModel.enableBestServerAndConnect(launchConnectFlow)
                                         },
                                         onSelectServer = viewModel::selectServer,
+                                        onTogglePinServer = viewModel::togglePinServer,
+                                        onToggleBypassIran = viewModel::toggleBypassIran,
                                         onTestAllPings = { viewModel.testAllServerPings() },
                                         onTestSinglePing = viewModel::testSingleServerPing,
                                         onRefreshSubscription = viewModel::refreshSubscription,

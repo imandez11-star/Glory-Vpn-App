@@ -64,11 +64,22 @@ data class AppCheckResponse(
     @Json(name = "status") val status: String? = null,
     @Json(name = "reason") val reason: String? = null,
     @Json(name = "username") val username: String? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "user") val user: String? = null,
     @Json(name = "daysLeft") val daysLeft: Int? = null,
     @Json(name = "totalGB") val totalGB: Double? = null,
     @Json(name = "usedBytes") val usedBytes: Long? = null,
     @Json(name = "expireAt") val expireAt: Long? = null,
     @Json(name = "subUrl") val subUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class UsageReportResponse(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "reason") val reason: String? = null,
+    @Json(name = "usedBytes") val usedBytes: Long? = null,
+    @Json(name = "totalGB") val totalGB: Double? = null,
+    @Json(name = "quotaExceeded") val quotaExceeded: Boolean? = null
 )
 
 data class SubscriptionInfo(
@@ -93,7 +104,10 @@ data class SubscriptionInfo(
         get() = if (totalBytes <= 0L) 0f else (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
 
     val isUnlimitedTime: Boolean
-        get() = expireAt == null || expireAt <= 0L || daysLeft >= 999
+        get() = (expireAt == null || expireAt <= 0L) && (daysLeft <= 0 || daysLeft >= 999)
+
+    val isUnlimitedQuota: Boolean
+        get() = totalGB <= 0.0
 }
 
 enum class ProxyProtocol(val label: String) {
@@ -115,7 +129,11 @@ data class ServerNode(
     val rawUri: String,
     val pingMs: Int? = null,
     val isTestingPing: Boolean = false
-)
+) {
+    /** Stable identity key that survives subscription refreshes. */
+    val stablePinKey: String
+        get() = "${host.lowercase()}:$port:${remark.trim()}"
+}
 
 sealed interface ConnectionState {
     data object Disconnected : ConnectionState
@@ -149,5 +167,9 @@ data class PersistedSession(
     val language: AppLanguage,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val autoBestServer: Boolean = true,
+    val bypassIran: Boolean = true,
+    val pinnedServerKeys: Set<String> = emptySet(),
+    val pendingTrafficTxBytes: Long = 0L,
+    val pendingTrafficRxBytes: Long = 0L,
     val splitTunnelConfig: SplitTunnelConfig = SplitTunnelConfig()
 )

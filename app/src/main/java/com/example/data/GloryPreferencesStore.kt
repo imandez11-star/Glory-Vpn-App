@@ -40,6 +40,10 @@ class GloryPreferencesStore(private val context: Context) {
         val LANGUAGE = stringPreferencesKey("app_language")
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val AUTO_BEST_SERVER = booleanPreferencesKey("auto_best_server")
+        val BYPASS_IRAN = booleanPreferencesKey("bypass_iran_enabled")
+        val PINNED_SERVER_KEYS = stringSetPreferencesKey("pinned_server_keys")
+        val PENDING_TRAFFIC_TX = longPreferencesKey("pending_traffic_tx_bytes")
+        val PENDING_TRAFFIC_RX = longPreferencesKey("pending_traffic_rx_bytes")
         val SPLIT_ENABLED = booleanPreferencesKey("split_tunnel_enabled")
         val SPLIT_MODE = stringPreferencesKey("split_tunnel_mode")
         val SPLIT_PACKAGES = stringSetPreferencesKey("split_tunnel_packages")
@@ -91,6 +95,10 @@ class GloryPreferencesStore(private val context: Context) {
             language = language,
             themeMode = themeMode,
             autoBestServer = prefs[Keys.AUTO_BEST_SERVER] ?: true,
+            bypassIran = prefs[Keys.BYPASS_IRAN] ?: true,
+            pinnedServerKeys = prefs[Keys.PINNED_SERVER_KEYS] ?: emptySet(),
+            pendingTrafficTxBytes = prefs[Keys.PENDING_TRAFFIC_TX] ?: 0L,
+            pendingTrafficRxBytes = prefs[Keys.PENDING_TRAFFIC_RX] ?: 0L,
             splitTunnelConfig = SplitTunnelConfig(
                 enabled = prefs[Keys.SPLIT_ENABLED] ?: false,
                 mode = splitMode,
@@ -138,6 +146,34 @@ class GloryPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveBypassIran(enabled: Boolean) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.BYPASS_IRAN] = enabled
+        }
+    }
+
+    suspend fun savePinnedServerKeys(keys: Set<String>) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.PINNED_SERVER_KEYS] = keys
+        }
+    }
+
+    suspend fun savePendingTraffic(txBytes: Long, rxBytes: Long) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.PENDING_TRAFFIC_TX] = txBytes.coerceAtLeast(0L)
+            prefs[Keys.PENDING_TRAFFIC_RX] = rxBytes.coerceAtLeast(0L)
+        }
+    }
+
+    suspend fun saveServerUsageUpdate(usedBytes: Long, totalGB: Double?) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.USED_BYTES] = usedBytes.coerceAtLeast(0L)
+            if (totalGB != null && totalGB >= 0.0) {
+                prefs[Keys.TOTAL_GB] = totalGB
+            }
+        }
+    }
+
     suspend fun saveLanguage(language: AppLanguage) {
         context.gloryDataStore.edit { prefs ->
             prefs[Keys.LANGUAGE] = language.name
@@ -172,6 +208,8 @@ class GloryPreferencesStore(private val context: Context) {
             prefs.remove(Keys.LAST_SYNCED_AT)
             prefs.remove(Keys.RAW_NODES_PAYLOAD)
             prefs.remove(Keys.SELECTED_SERVER_ID)
+            prefs.remove(Keys.PENDING_TRAFFIC_TX)
+            prefs.remove(Keys.PENDING_TRAFFIC_RX)
         }
     }
 }

@@ -48,6 +48,12 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
+import android.net.TrafficStats
+import android.os.Process
+import android.provider.Settings
+import com.example.data.UsageSyncResult
+import java.util.UUID
+
 data class GloryUiState(
     val language: AppLanguage = AppLanguage.FA,
     val themeMode: AppThemeMode = AppThemeMode.DARK,
@@ -58,6 +64,11 @@ data class GloryUiState(
     val servers: List<ServerNode> = emptyList(),
     val selectedServerId: String? = null,
     val autoBestServer: Boolean = true,
+    val bypassIran: Boolean = true,
+    val pinnedServerKeys: Set<String> = emptySet(),
+    val pendingTrafficTxBytes: Long = 0L,
+    val pendingTrafficRxBytes: Long = 0L,
+    val sessionTrafficBytes: Long = 0L,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
     val elapsedSeconds: Long = 0L,
     val isRefreshing: Boolean = false,
@@ -68,13 +79,16 @@ data class GloryUiState(
     val installedApps: List<InstalledAppItem> = emptyList(),
     val isLoadingApps: Boolean = false,
     val logs: List<AppLogEntry> = emptyList(),
-    val appVersionText: String = "1.0.0"
+    val appVersionText: String = "2.0.0"
 ) {
     val selectedServer: ServerNode?
         get() = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
 
     val fastestServer: ServerNode?
         get() = servers.filter { (it.pingMs ?: -1) > 0 }.minByOrNull { it.pingMs!! }
+
+    val effectiveUsedBytes: Long
+        get() = (subscription?.usedBytes ?: 0L) + pendingTrafficTxBytes + pendingTrafficRxBytes
 }
 
 class GloryViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,11 +101,29 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     private var timerJob: Job? = null
     private var pingAllJob: Job? = null
+    private var lastUidTxBytes: Long = -1L
+    private var lastUidRxBytes: Long = -1L
+    private var activeBatchId: String = UUID.randomUUID().toString()
+    private var usageEndpointBackoffUntilMs: Long = 0L
+    private var lastUsageSyncMs: Long = 0L
+    private var lastTrafficPersistMs: Long = 0L
+    private var isSyncingUsage: Boolean = false
     private val logIdCounter = AtomicLong(1L)
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
+    private val stableDeviceId: String by lazy {
+        try {
+            Settings.Secure.getString(application.contentResolver, Settings.Secure.ANDROID_ID)
+                ?.takeIf { it.isNotBlank() }
+                ?.hashCode()?.toUInt()?.toString(16)
+                ?: "glory-android"
+        } catch (_: Throwable) {
+            "glory-android"
+        }
+    }
+
     init {
-        appendLog("APP", "Glory VPN initialized (v${_uiState.value.appVersionText})", LogLevel.INFO)
+        appendLog("APP", "Glory VPN initialized (${_uiState.value.appVersionText})", LogLevel.INFO)
         observeTunnelService()
         bootstrapSession()
     }
@@ -184,6 +216,10 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     language = saved.language,
                     themeMode = saved.themeMode,
                     autoBestServer = saved.autoBestServer,
+                    bypassIran = saved.bypassIran,
+                    pinnedServerKeys = saved.pinnedServerKeys,
+                    pendingTrafficTxBytes = saved.pendingTrafficTxBytes,
+                    pendingTrafficRxBytes = saved.pendingTrafficRxBytes,
                     splitTunnelConfig = saved.splitTunnelConfig
                 )
             }
@@ -209,18 +245,22 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         rawNodesPayload = result.rawNodesPayload,
                         selectedServerId = chosenId
                     )
-                    appendLog("SUB", "Loaded ${result.nodes.size} servers from panel", LogLevel.SUCCESS)
+                    appendLog("SUB", "Loaded ${result.nodes.size} servers from panel (${result.subscription.username})", LogLevel.SUCCESS)
+                    val ordered = sortServers(result.nodes, saved.pinnedServerKeys)
                     _uiState.update {
                         it.copy(
                             authState = AuthState.Authenticated,
                             subscription = result.subscription,
-                            servers = result.nodes,
+                            servers = ordered,
                             selectedServerId = chosenId,
                             loginLinkInput = result.subscription.subUrl
                         )
                     }
                     // Auto-ping all servers and sort ascending on launch
                     testAllServerPings(autoSelectFastest = saved.autoBestServer)
+                    if (saved.pendingTrafficTxBytes + saved.pendingTrafficRxBytes > 0L) {
+                        syncPendingTrafficToPanel(force = true)
+                    }
                 }
 
                 is VerificationResult.Rejected -> {
@@ -255,7 +295,10 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     } else {
-                        val cachedNodes = SubscriptionLinkParser.decodeSubscriptionBody(saved.rawNodesPayload)
+                        val cachedNodes = sortServers(
+                            SubscriptionLinkParser.decodeSubscriptionBody(saved.rawNodesPayload),
+                            saved.pinnedServerKeys
+                        )
                         val chosenId = cachedNodes.firstOrNull { it.id == saved.selectedServerId }?.id
                             ?: cachedNodes.firstOrNull()?.id
                         _uiState.update {
@@ -320,12 +363,13 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         selectedServerId = chosenId
                     )
                     appendLog("AUTH", "Verified OK (${result.subscription.username}, ${result.nodes.size} nodes)", LogLevel.SUCCESS)
+                    val ordered = sortServers(result.nodes, _uiState.value.pinnedServerKeys)
                     _uiState.update {
                         it.copy(
                             authState = AuthState.Authenticated,
                             destination = DashboardDestination.HOME,
                             subscription = result.subscription,
-                            servers = result.nodes,
+                            servers = ordered,
                             selectedServerId = chosenId,
                             loginLinkInput = result.subscription.subUrl,
                             bannerMessage = null,
@@ -382,17 +426,19 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         selectedServerId = chosenId
                     )
                     appendLog("SUB", "Synced ${result.nodes.size} servers", LogLevel.SUCCESS)
+                    val ordered = sortServers(result.nodes, _uiState.value.pinnedServerKeys)
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
                             subscription = result.subscription,
-                            servers = result.nodes,
+                            servers = ordered,
                             selectedServerId = chosenId,
                             bannerMessage = strings.refreshSuccessToast,
                             isBannerError = false
                         )
                     }
                     testAllServerPings(autoSelectFastest = _uiState.value.autoBestServer)
+                    syncPendingTrafficToPanel(force = true)
                 }
 
                 is VerificationResult.Rejected -> {
@@ -514,9 +560,10 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         isTestingPing = false
                     )
                 }
-                val sorted = sortServersByPing(updated)
+                val sorted = sortServers(updated, state.pinnedServerKeys)
+                val fastest = sorted.filter { (it.pingMs ?: -1) > 0 }.minByOrNull { it.pingMs!! }
                 val bestId = if (autoSelectFastest) {
-                    sorted.firstOrNull { (it.pingMs ?: -1) > 0 }?.id ?: state.selectedServerId
+                    fastest?.id ?: state.selectedServerId
                 } else {
                     state.selectedServerId
                 }
@@ -527,7 +574,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val top = _uiState.value.servers.firstOrNull { (it.pingMs ?: -1) > 0 }
+            val top = _uiState.value.fastestServer
             if (top != null) {
                 if (autoSelectFastest) {
                     preferencesStore.saveSelectedServer(top.id)
@@ -555,9 +602,10 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun sortServersByPing(list: List<ServerNode>): List<ServerNode> {
+    private fun sortServers(list: List<ServerNode>, pinnedKeys: Set<String>): List<ServerNode> {
         return list.sortedWith(
             compareBy<ServerNode>(
+                { node -> if (node.stablePinKey in pinnedKeys) 0 else 1 },
                 { node ->
                     val p = node.pingMs
                     when {
@@ -569,6 +617,42 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 { node -> node.pingMs?.takeIf { it > 0 } ?: Int.MAX_VALUE }
             )
         )
+    }
+
+    fun togglePinServer(server: ServerNode) {
+        viewModelScope.launch {
+            val key = server.stablePinKey
+            val current = _uiState.value.pinnedServerKeys
+            val next = if (key in current) current - key else current + key
+            preferencesStore.savePinnedServerKeys(next)
+            _uiState.update { state ->
+                state.copy(
+                    pinnedServerKeys = next,
+                    servers = sortServers(state.servers, next)
+                )
+            }
+            appendLog(
+                "PIN",
+                if (key in next) "Pinned favorite: ${server.remark}" else "Unpinned: ${server.remark}",
+                LogLevel.INFO
+            )
+        }
+    }
+
+    fun toggleBypassIran() {
+        viewModelScope.launch {
+            val next = !_uiState.value.bypassIran
+            preferencesStore.saveBypassIran(next)
+            _uiState.update { it.copy(bypassIran = next) }
+            appendLog(
+                "ROUTE",
+                "Bypass Iran Sites & IPs -> ${if (next) "ON (geoip:ir + geosite:category-ir + .ir -> DIRECT)" else "OFF (Global Proxy)"}",
+                LogLevel.INFO
+            )
+            if (_uiState.value.connectionState is ConnectionState.Connected) {
+                _uiState.value.selectedServer?.let { startVpnService(it.remark) }
+            }
+        }
     }
 
     fun testSingleServerPing(serverId: String) {
@@ -586,7 +670,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 val updated = state.servers.map {
                     if (it.id == serverId) it.copy(pingMs = latency, isTestingPing = false) else it
                 }
-                state.copy(servers = sortServersByPing(updated))
+                state.copy(servers = sortServers(updated, state.pinnedServerKeys))
             }
         }
     }
@@ -617,7 +701,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
             val ping = repository.measureTcpLatency(server.host, server.port)
             _uiState.update { st ->
                 val updated = st.servers.map { if (it.id == server.id) it.copy(pingMs = ping) else it }
-                st.copy(servers = sortServersByPing(updated))
+                st.copy(servers = sortServers(updated, st.pinnedServerKeys))
             }
             startVpnService(server.remark)
         }
@@ -639,6 +723,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         appendLog("VPN", "User requested disconnect", LogLevel.INFO)
         _uiState.update { it.copy(connectionState = ConnectionState.Disconnecting) }
         stopVpnService()
+        syncPendingTrafficToPanel(force = true)
     }
 
     fun toggleLanguage() {
@@ -771,13 +856,29 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startVpnService(serverName: String) {
         val ctx = getApplication<Application>()
-        val split = _uiState.value.splitTunnelConfig
+        val state = _uiState.value
+        val split = state.splitTunnelConfig
+        val sub = state.subscription
+        if (sub != null && !sub.isUnlimitedQuota && state.effectiveUsedBytes >= sub.totalBytes) {
+            val msg = stringsFor(state.language).quotaExceededMessage
+            appendLog("QUOTA", msg, LogLevel.ERROR)
+            _uiState.update {
+                it.copy(
+                    connectionState = ConnectionState.Disconnected,
+                    bannerMessage = msg,
+                    isBannerError = true
+                )
+            }
+            return
+        }
+
         val intent = Intent(ctx, GloryVpnService::class.java).apply {
             action = GloryVpnService.ACTION_START
             putExtra(GloryVpnService.EXTRA_SERVER_NAME, serverName)
             putExtra(GloryVpnService.EXTRA_SPLIT_ENABLED, split.enabled)
             putExtra(GloryVpnService.EXTRA_SPLIT_BYPASS, split.mode == SplitTunnelMode.BYPASS_SELECTED)
             putStringArrayListExtra(GloryVpnService.EXTRA_SPLIT_PACKAGES, ArrayList(split.selectedPackages))
+            putExtra(GloryVpnService.EXTRA_BYPASS_IRAN, state.bypassIran)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -818,18 +919,155 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startTimer(startedAtMs: Long) {
         timerJob?.cancel()
+        val uid = Process.myUid()
+        lastUidTxBytes = safeUidTx(uid)
+        lastUidRxBytes = safeUidRx(uid)
+        _uiState.update { it.copy(sessionTrafficBytes = 0L) }
+
         timerJob = viewModelScope.launch {
             while (true) {
-                val secs = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(0L)
-                _uiState.update { it.copy(elapsedSeconds = secs) }
+                val now = System.currentTimeMillis()
+                val secs = ((now - startedAtMs) / 1000L).coerceAtLeast(0L)
+
+                val curTx = safeUidTx(uid)
+                val curRx = safeUidRx(uid)
+                val dTx = if (lastUidTxBytes >= 0L && curTx >= lastUidTxBytes) curTx - lastUidTxBytes else 0L
+                val dRx = if (lastUidRxBytes >= 0L && curRx >= lastUidRxBytes) curRx - lastUidRxBytes else 0L
+                if (curTx >= 0L) lastUidTxBytes = curTx
+                if (curRx >= 0L) lastUidRxBytes = curRx
+
+                _uiState.update { st ->
+                    st.copy(
+                        elapsedSeconds = secs,
+                        pendingTrafficTxBytes = st.pendingTrafficTxBytes + dTx,
+                        pendingTrafficRxBytes = st.pendingTrafficRxBytes + dRx,
+                        sessionTrafficBytes = st.sessionTrafficBytes + dTx + dRx
+                    )
+                }
+
+                val st = _uiState.value
+                val pendingTotal = st.pendingTrafficTxBytes + st.pendingTrafficRxBytes
+                if (dTx + dRx > 0L && now - lastTrafficPersistMs >= 10_000L) {
+                    lastTrafficPersistMs = now
+                    preferencesStore.savePendingTraffic(st.pendingTrafficTxBytes, st.pendingTrafficRxBytes)
+                }
+
+                // Auto-sync usage batch every 60s or when >= 5MB accumulated
+                if (pendingTotal >= 64L * 1024L && (now - lastUsageSyncMs >= 60_000L || pendingTotal >= 5L * 1024L * 1024L)) {
+                    syncPendingTrafficToPanel(force = false)
+                }
+
+                // Local quota enforcement if panel provided a finite totalGB limit
+                val sub = st.subscription
+                if (sub != null && !sub.isUnlimitedQuota && st.effectiveUsedBytes >= sub.totalBytes) {
+                    val msg = stringsFor(st.language).quotaExceededMessage
+                    appendLog("QUOTA", "Local quota limit reached -> disconnecting", LogLevel.ERROR)
+                    stopVpnService()
+                    _uiState.update { it.copy(bannerMessage = msg, isBannerError = true) }
+                    break
+                }
+
                 delay(1000L)
             }
         }
     }
 
+    private fun syncPendingTrafficToPanel(force: Boolean) {
+        val state = _uiState.value
+        val sub = state.subscription ?: return
+        val tx = state.pendingTrafficTxBytes
+        val rx = state.pendingTrafficRxBytes
+        if (tx + rx <= 0L || isSyncingUsage) return
+
+        val now = System.currentTimeMillis()
+        if (!force && now < usageEndpointBackoffUntilMs) return
+
+        isSyncingUsage = true
+        lastUsageSyncMs = now
+        val batchId = activeBatchId
+
+        viewModelScope.launch {
+            try {
+                preferencesStore.savePendingTraffic(tx, rx)
+                when (
+                    val res = repository.reportTrafficUsage(
+                        panelOrigin = sub.panelOrigin,
+                        token = sub.token,
+                        txBytes = tx,
+                        rxBytes = rx,
+                        batchId = batchId,
+                        deviceId = stableDeviceId,
+                        appVersion = state.appVersionText
+                    )
+                ) {
+                    is UsageSyncResult.Accepted -> {
+                        activeBatchId = UUID.randomUUID().toString()
+                        val remainingTx = (_uiState.value.pendingTrafficTxBytes - tx).coerceAtLeast(0L)
+                        val remainingRx = (_uiState.value.pendingTrafficRxBytes - rx).coerceAtLeast(0L)
+                        preferencesStore.savePendingTraffic(remainingTx, remainingRx)
+                        val newServerUsed = if (res.serverUsedBytes >= 0L) res.serverUsedBytes else sub.usedBytes + tx + rx
+                        preferencesStore.saveServerUsageUpdate(newServerUsed, res.totalGB)
+                        _uiState.update { cur ->
+                            cur.copy(
+                                pendingTrafficTxBytes = remainingTx,
+                                pendingTrafficRxBytes = remainingRx,
+                                subscription = cur.subscription?.copy(
+                                    usedBytes = newServerUsed,
+                                    totalGB = res.totalGB ?: cur.subscription.totalGB
+                                )
+                            )
+                        }
+                        appendLog("TRAFFIC", "Synced ${(tx + rx) / 1024} KB to panel", LogLevel.SUCCESS)
+                        if (res.quotaExceeded) {
+                            val msg = res.reason ?: stringsFor(_uiState.value.language).quotaExceededMessage
+                            stopVpnService()
+                            _uiState.update { it.copy(bannerMessage = msg, isBannerError = true) }
+                        }
+                    }
+
+                    is UsageSyncResult.EndpointNotEnabledYet -> {
+                        usageEndpointBackoffUntilMs = System.currentTimeMillis() + 15 * 60_000L
+                        appendLog(
+                            "TRAFFIC",
+                            "Panel /api/app/usage not enabled yet; metering accurately on device",
+                            LogLevel.INFO
+                        )
+                    }
+
+                    is UsageSyncResult.Rejected -> {
+                        appendLog("QUOTA", "Panel rejected usage: ${res.reason}", LogLevel.ERROR)
+                        stopVpnService()
+                        _uiState.update { it.copy(bannerMessage = res.reason, isBannerError = true) }
+                    }
+
+                    is UsageSyncResult.NetworkError -> {
+                        // Keep pending delta intact for next retry with same batchId
+                        appendLog("TRAFFIC", "Usage sync deferred (${res.message})", LogLevel.WARN)
+                    }
+                }
+            } finally {
+                isSyncingUsage = false
+            }
+        }
+    }
+
+    private fun safeUidTx(uid: Int): Long = try {
+        TrafficStats.getUidTxBytes(uid).takeIf { it != TrafficStats.UNSUPPORTED.toLong() } ?: -1L
+    } catch (_: Throwable) {
+        -1L
+    }
+
+    private fun safeUidRx(uid: Int): Long = try {
+        TrafficStats.getUidRxBytes(uid).takeIf { it != TrafficStats.UNSUPPORTED.toLong() } ?: -1L
+    } catch (_: Throwable) {
+        -1L
+    }
+
     private fun stopTimer() {
         timerJob?.cancel()
         timerJob = null
+        lastUidTxBytes = -1L
+        lastUidRxBytes = -1L
     }
 
     override fun onCleared() {

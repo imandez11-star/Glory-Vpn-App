@@ -100,14 +100,24 @@ jobs:
           ls -lh v2rayng_src/V2rayNG/app/libs/libv2ray.aar
           test -s v2rayng_src/V2rayNG/app/libs/libv2ray.aar
 
-      - name: Download geoip.dat, geosite.dat, and geoip-only-cn-private.dat
+      - name: Download Iran-optimized geoip.dat & geosite.dat (with Loyalsoldier fallback)
         run: |
           ASSETS_DIR="v2rayng_src/V2rayNG/app/src/main/assets"
           mkdir -p "$ASSETS_DIR"
-          curl -fL --retry 3 -o "${ASSETS_DIR}/geoip.dat" \
-            https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
-          curl -fL --retry 3 -o "${ASSETS_DIR}/geosite.dat" \
-            https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+
+          if curl -fL --retry 3 -o "${ASSETS_DIR}/geoip.dat" \
+              https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat && \
+             curl -fL --retry 3 -o "${ASSETS_DIR}/geosite.dat" \
+              https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat; then
+            echo "Installed Iran-optimized Chocolate4U/Iran-v2ray-rules geoip.dat & geosite.dat"
+          else
+            echo "::warning::Chocolate4U download failed; falling back to Loyalsoldier/v2ray-rules-dat"
+            curl -fL --retry 3 -o "${ASSETS_DIR}/geoip.dat" \
+              https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
+            curl -fL --retry 3 -o "${ASSETS_DIR}/geosite.dat" \
+              https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
+          fi
+
           curl -fL --retry 3 -o "${ASSETS_DIR}/geoip-only-cn-private.dat" \
             https://raw.githubusercontent.com/Loyalsoldier/geoip/release/geoip-only-cn-private.dat
           ls -lh "${ASSETS_DIR}/geoip.dat" "${ASSETS_DIR}/geosite.dat" "${ASSETS_DIR}/geoip-only-cn-private.dat"
@@ -118,9 +128,17 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Apply Glory VPN Patch (Dark Login Gate, Cloudflare API, Minimal UI, Branding)
+      - name: Apply Glory VPN Patch (Minimal Login, QR, Jalali, Traffic Meter, Bypass Iran, Pins)
         run: |
-          python3 v2rayng-patch/apply_glory_patch.py "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/v2rayng_src"
+          GLORY_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          GLORY_VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+          echo "GLORY_VERSION_CODE=${GLORY_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "GLORY_VERSION_NAME=${GLORY_VERSION_NAME}" >> "$GITHUB_ENV"
+          python3 v2rayng-patch/apply_glory_patch.py \
+            "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/v2rayng_src" \
+            --version-code "${GLORY_VERSION_CODE}" \
+            --version-name "${GLORY_VERSION_NAME}"
 
       - name: Compile Release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: v2rayng_src/V2rayNG
@@ -151,7 +169,7 @@ jobs:
           done
           echo "All APKs verified to bundle libhev-socks5-tunnel.so!"
 
-      - name: Sign arm64-v8a, armeabi-v7a, and universal APKs
+      - name: Sign arm64-v8a, armeabi-v7a, and universal APKs (Consistent Key for In-Place Updates)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -162,13 +180,19 @@ jobs:
           KEYSTORE_PATH="$GITHUB_WORKSPACE/glory_release.jks"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using signing keystore from GitHub Secrets..."
+            echo "Using persistent release signing keystore from GitHub Secrets..."
             echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
             KS_PASS="$KEYSTORE_PASSWORD"
             K_ALIAS="${KEY_ALIAS:-gloryvpn}"
             K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+            echo "KEYSTORE_BASE64 secret not set; using persistent project keystore for seamless in-place APK upgrades..."
+            base64 -d "$GITHUB_WORKSPACE/debug.keystore.base64" > "$KEYSTORE_PATH"
+            KS_PASS="android"
+            K_ALIAS="androiddebugkey"
+            K_PASS="android"
           else
-            echo "KEYSTORE_BASE64 secret not set; generating release signing keystore automatically..."
+            echo "::warning::No persistent keystore found; generating fallback keystore..."
             KS_PASS="GloryVpnRelease2026!"
             K_ALIAS="gloryvpn"
             K_PASS="GloryVpnRelease2026!"
@@ -234,20 +258,24 @@ jobs:
           prerelease: false
           generate_release_notes: false
           body: |
-            ## ⚡ Glory VPN (${{ env.RELEASE_TAG }})
+            ## ⚡ Glory VPN (${{ env.RELEASE_TAG }} • v${{ env.GLORY_VERSION_NAME }})
 
-            Built automatically from official `2dust/v2rayNG` with `--recurse-submodules`, `libhev-socks5-tunnel.so` compiled via Android NDK (`compile-hevtun.sh`), exact-matched `libv2ray.aar` (`AndroidLibXrayLite`), and latest `geoip.dat` + `geosite.dat`.
+            Built automatically from official `2dust/v2rayNG` with `--recurse-submodules`, `libhev-socks5-tunnel.so` compiled via Android NDK (`compile-hevtun.sh`), exact-matched `libv2ray.aar`, and Iran-optimized `geoip.dat` + `geosite.dat`.
 
-            ### Included Signed APKs
+            ### Included Signed APKs (Seamless In-Place Updates Enabled)
             - **arm64-v8a** — Modern 64-bit Android devices (recommended)
             - **armeabi-v7a** — Older 32-bit Android devices
             - **universal** — All CPU architectures in one package
 
-            ### Key Features
-            - Mandatory dark-mode subscriber login gate verified live against Cloudflare Workers (`/api/app/check/{token}`)
-            - Full v2rayNG protocol support (VLESS/Reality/XHTTP/WS/gRPC, VMess, Trojan, Shadowsocks, WireGuard, Hysteria2, Socks, HTTP, Masque)
-            - Official `:daemon` Broadcast IPC with automatic `geoip.dat` / `geosite.dat` extraction and real Xray tunnel delay test
-            - Built-in **Live Connection Logs & Diagnostics** viewer (`لاگ` / `Logs`) with Copy Logs, native Xray Logcat, and Core Settings
+            > **Seamless Updates:** All future builds share the exact same persistent signing certificate and strictly increasing `versionCode` (${{ env.GLORY_VERSION_CODE }}), so you can install new releases directly over the previous version without uninstalling.
+
+            ### Highlights
+            - Clean minimal Login screen with **Camera & Gallery QR Code Scanner**
+            - **Exact Persian (Shamsi) Expiry Date** & subscriber username fetched live from the panel
+            - **Client-Side VPN Traffic Accounting** (`POST /api/app/usage/{token}`) with idempotent sync and automatic fallback
+            - **Auto-Bypass Iranian Sites & IPs** (`geosite:category-ir` + `geoip:ir` direct routing toggle)
+            - **Pin Favorite Servers** + Auto-Ping ascending latency sort + Smart Best Server
+            - **Pro Split Tunneling**, Dark/Light Themes, Persian/English RTL/LTR, and Live Diagnostics Logs
           files: |
             release_apks/*.apk
             release_apks/SHA256SUMS.txt

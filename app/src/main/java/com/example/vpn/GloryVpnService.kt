@@ -43,25 +43,26 @@ class GloryVpnService : VpnService() {
                 val splitEnabled = intent.getBooleanExtra(EXTRA_SPLIT_ENABLED, false)
                 val splitBypass = intent.getBooleanExtra(EXTRA_SPLIT_BYPASS, true)
                 val splitPackages = intent.getStringArrayListExtra(EXTRA_SPLIT_PACKAGES)?.toSet() ?: emptySet()
+                val bypassIran = intent.getBooleanExtra(EXTRA_BYPASS_IRAN, true)
                 val startedAt = System.currentTimeMillis()
 
                 // CRITICAL for startForegroundService(): enter foreground IMMEDIATELY before VPN setup
-                if (!enterForegroundSafely(serverName, startedAt)) {
+                if (!enterForegroundSafely(serverName, startedAt, bypassIran)) {
                     _activeTunnel.value = TunnelStatus(isRunning = false, lastError = "Notification init failed")
                     stopSelf()
                     return START_NOT_STICKY
                 }
 
-                establishTunnel(serverName, startedAt, splitEnabled, splitBypass, splitPackages)
+                establishTunnel(serverName, startedAt, splitEnabled, splitBypass, splitPackages, bypassIran)
                 return START_STICKY
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun enterForegroundSafely(serverName: String, startedAtMs: Long): Boolean {
+    private fun enterForegroundSafely(serverName: String, startedAtMs: Long, bypassIran: Boolean): Boolean {
         return try {
-            val notification = buildNotification(serverName, startedAtMs)
+            val notification = buildNotification(serverName, startedAtMs, bypassIran)
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             } else {
@@ -79,7 +80,8 @@ class GloryVpnService : VpnService() {
         startedAtMs: Long,
         splitEnabled: Boolean,
         splitBypass: Boolean,
-        splitPackages: Set<String>
+        splitPackages: Set<String>,
+        bypassIran: Boolean
     ) {
         closeInterfaceOnly()
         try {
@@ -97,6 +99,7 @@ class GloryVpnService : VpnService() {
                     isRunning = true,
                     serverName = serverName,
                     startedAtMs = startedAtMs,
+                    bypassIran = bypassIran,
                     lastError = null
                 )
             } else {
@@ -190,7 +193,7 @@ class GloryVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun buildNotification(serverName: String, startedAtMs: Long): Notification {
+    private fun buildNotification(serverName: String, startedAtMs: Long, bypassIran: Boolean): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -227,9 +230,10 @@ class GloryVpnService : VpnService() {
             Notification.Builder(this)
         }
 
+        val routeLabel = if (bypassIran) "متصل و ایمن • دور زدن ایران فعال" else "متصل و ایمن • Tunnel Active"
         return builder
             .setContentTitle("⚡ Glory VPN • $serverName")
-            .setContentText("متصل و ایمن  •  Tunnel Active")
+            .setContentText(routeLabel)
             .setSubText("Glory VPN")
             .setSmallIcon(R.drawable.ic_vpn_notification)
             .setColor(0xFF0284C7.toInt())
@@ -253,6 +257,7 @@ class GloryVpnService : VpnService() {
         val isRunning: Boolean = false,
         val serverName: String = "",
         val startedAtMs: Long = 0L,
+        val bypassIran: Boolean = true,
         val lastError: String? = null
     )
 
@@ -263,6 +268,7 @@ class GloryVpnService : VpnService() {
         const val EXTRA_SPLIT_ENABLED = "extra_split_enabled"
         const val EXTRA_SPLIT_BYPASS = "extra_split_bypass"
         const val EXTRA_SPLIT_PACKAGES = "extra_split_packages"
+        const val EXTRA_BYPASS_IRAN = "extra_bypass_iran"
         private const val CHANNEL_ID = "glory_vpn_tunnel_channel"
         private const val NOTIFICATION_ID = 4101
 

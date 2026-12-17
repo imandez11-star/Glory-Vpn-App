@@ -9,11 +9,14 @@ import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.Utils
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 data class GloryV2rayNode(
     val guid: String,
@@ -24,11 +27,19 @@ data class GloryV2rayNode(
     val transport: String = "",
     val pingMs: Int? = null,
     val isTestingPing: Boolean = false
-)
+) {
+    /**
+     * Stable identifier across subscription refreshes (where MMKV regenerates random GUIDs)
+     * so pinned favorite servers remain pinned after syncing.
+     */
+    val stablePinKey: String
+        get() = "${host.lowercase(Locale.US)}:$port:${remark.trim()}"
+}
 
 /**
  * Type-safe bridge into official 2dust/v2rayNG (v2.x) core:
  * - Extracts geoip.dat, geosite.dat & geoip-only-cn-private.dat via SettingsManager.initAssets()
+ * - Configures native Xray Direct Routing for Iranian sites & IPs (Bypass Iran)
  * - Imports ALL v2rayNG protocols via AngConfigManager
  * - Bridges native Split Tunneling (PREF_PER_APP_PROXY / PREF_BYPASS_APPS / PREF_PER_APP_PROXY_SET)
  * - Communicates with the :daemon process strictly via MessageHelper IPC
@@ -36,14 +47,18 @@ data class GloryV2rayNode(
 object GlorySubscriptionBridge {
 
     private const val GLORY_SUB_ID = "glory_vpn_primary_sub"
+    private const val GLORY_IRAN_RULE_REMARK = "GloryVPN - Bypass Iran"
+    private const val KEY_PREF_ROUTING_RULESET = "pref_routing_ruleset"
+    private const val KEY_PREF_DOMAIN_STRATEGY = "pref_routing_domain_strategy"
 
     fun ensureAssetsInitialized(context: Context) {
         try {
             SettingsManager.initAssets(context.applicationContext, context.assets)
-            // Enable live notification speed counter by default so the VPN notification displays ↑ / ↓ speed
+            // Enable live notification speed counter so Xray reports exact proxy outbound bytes
             if (!MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED, false)) {
                 MmkvManager.encodeSettings(AppConfig.PREF_SPEED_ENABLED, true)
             }
+            applyIranBypassRules(GlorySessionPrefs.isBypassIran(context))
             val dir = File(Utils.userAssetPath(context))
             val geoip = File(dir, AppConfig.GEOIP_DAT)
             val geosite = File(dir, AppConfig.GEOSITE_DAT)
@@ -55,6 +70,77 @@ object GlorySubscriptionBridge {
             )
         } catch (e: Exception) {
             GloryDiagnosticsLog.log("ASSETS", "initAssets error: ${e.message}", GloryLogLevel.ERROR)
+        }
+    }
+
+    /**
+     * Injects or removes Glory VPN's native Xray direct routing rule for Iranian sites & IPs
+     * inside v2rayNG's `pref_routing_ruleset` JSON array.
+     * Uses `geosite:category-ir` (supported by both Chocolate4U and Loyalsoldier geosite.dat)
+     * plus `domain:ir`, major Iranian services, `geoip:ir`, and `geoip:private`.
+     */
+    fun applyIranBypassRules(enabled: Boolean) {
+        try {
+            val rawJson = MmkvManager.decodeSettingsString(KEY_PREF_ROUTING_RULESET).orEmpty()
+            val existing = try {
+                if (rawJson.isNotBlank()) JSONArray(rawJson) else JSONArray()
+            } catch (_: Throwable) {
+                JSONArray()
+            }
+
+            val updated = JSONArray()
+            if (enabled) {
+                val iranRule = JSONObject().apply {
+                    put("remarks", GLORY_IRAN_RULE_REMARK)
+                    put(
+                        "ip",
+                        JSONArray().apply {
+                            put("geoip:ir")
+                            put("geoip:private")
+                        }
+                    )
+                    put(
+                        "domain",
+                        JSONArray().apply {
+                            put("geosite:category-ir")
+                            put("domain:ir")
+                            put("domain:shaparak.ir")
+                            put("domain:digikala.com")
+                            put("domain:snapp.ir")
+                            put("domain:divar.ir")
+                            put("domain:torob.com")
+                            put("domain:aparat.com")
+                            put("domain:filimo.com")
+                            put("domain:ble.ir")
+                            put("domain:eitaa.com")
+                            put("domain:rubika.ir")
+                        }
+                    )
+                    put("outboundTag", AppConfig.TAG_DIRECT)
+                    put("enabled", true)
+                    put("locked", false)
+                }
+                updated.put(iranRule)
+            }
+
+            for (i in 0 until existing.length()) {
+                val item = existing.optJSONObject(i) ?: continue
+                if (item.optString("remarks") == GLORY_IRAN_RULE_REMARK) continue
+                updated.put(item)
+            }
+
+            MmkvManager.encodeSettings(KEY_PREF_ROUTING_RULESET, updated.toString())
+            if (enabled) {
+                MmkvManager.encodeSettings(KEY_PREF_DOMAIN_STRATEGY, "IPIfNonMatch")
+            }
+            GloryDiagnosticsLog.log(
+                "ROUTING",
+                if (enabled) "Bypass Iran Sites & IPs ENABLED (geosite:category-ir + geoip:ir -> direct)"
+                else "Bypass Iran Sites & IPs DISABLED (all traffic via VPN)",
+                GloryLogLevel.INFO
+            )
+        } catch (t: Throwable) {
+            GloryDiagnosticsLog.log("ROUTING", "applyIranBypassRules warning: ${t.message}", GloryLogLevel.WARN)
         }
     }
 
@@ -161,9 +247,13 @@ object GlorySubscriptionBridge {
         }
     }
 
-    fun sortNodesByPing(nodes: List<GloryV2rayNode>): List<GloryV2rayNode> {
+    fun sortNodesByPing(
+        nodes: List<GloryV2rayNode>,
+        pinnedKeys: Set<String> = emptySet()
+    ): List<GloryV2rayNode> {
         return nodes.sortedWith(
             compareBy<GloryV2rayNode>(
+                { n -> if (n.stablePinKey in pinnedKeys) 0 else 1 },
                 { n ->
                     when {
                         n.pingMs != null && n.pingMs > 0 -> 0
@@ -174,6 +264,12 @@ object GlorySubscriptionBridge {
                 { n -> n.pingMs?.takeIf { it > 0 } ?: Int.MAX_VALUE }
             )
         )
+    }
+
+    fun findFastestNode(nodes: List<GloryV2rayNode>): GloryV2rayNode? {
+        return nodes
+            .filter { (it.pingMs ?: -1) > 0 }
+            .minByOrNull { it.pingMs ?: Int.MAX_VALUE }
     }
 
     fun getSelectedServerGuid(): String? = try { MmkvManager.getSelectServer() } catch (_: Throwable) { null }
@@ -226,7 +322,7 @@ object GlorySubscriptionBridge {
         val cfg = MmkvManager.decodeServerConfig(guid)
         GloryDiagnosticsLog.log(
             "VPN",
-            "Starting Xray -> ${cfg?.remarks} [${cfg?.configType?.name}] ${cfg?.server}:${cfg?.serverPort} (vpnMode=${isVpnMode()})",
+            "Starting Xray -> ${cfg?.remarks} [${cfg?.configType?.name}] ${cfg?.server}:${cfg?.serverPort} (vpnMode=${isVpnMode()}, bypassIran=${GlorySessionPrefs.isBypassIran(context)})",
             GloryLogLevel.INFO
         )
         LauncherManager.startService(context, guid)
@@ -239,6 +335,7 @@ object GlorySubscriptionBridge {
     }
 
     fun restartV2Ray(context: Context) {
+        applyIranBypassRules(GlorySessionPrefs.isBypassIran(context))
         GloryDiagnosticsLog.log("VPN", "Restarting active VPN daemon", GloryLogLevel.INFO)
         LauncherManager.restartService(context)
     }
@@ -266,6 +363,7 @@ object GlorySubscriptionBridge {
             MmkvManager.removeSubscription(GLORY_SUB_ID)
         } catch (_: Exception) {
         }
+        GloryTrafficTracker.clearAll()
         GlorySessionPrefs.clear(context)
     }
 
@@ -276,7 +374,7 @@ object GlorySubscriptionBridge {
                 requestMethod = "GET"
                 connectTimeout = 15000
                 readTimeout = 15000
-                setRequestProperty("User-Agent", "v2rayNG/2.4.6 GloryVPN/1.0")
+                setRequestProperty("User-Agent", "v2rayNG/2.4.6 GloryVPN/2.0")
             }
             if (conn.responseCode in 200..299) {
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }

@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,10 +35,10 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +53,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,6 +68,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -96,12 +100,12 @@ fun SessionCheckingScreen() {
         ) {
             Box(
                 modifier = Modifier
-                    .size(88.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .size(92.dp)
+                    .clip(RoundedCornerShape(26.dp))
                     .border(
                         width = 1.5.dp,
                         brush = Brush.linearGradient(listOf(palette.accent, palette.emerald)),
-                        shape = RoundedCornerShape(24.dp)
+                        shape = RoundedCornerShape(26.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -113,12 +117,14 @@ fun SessionCheckingScreen() {
                 )
             }
             Text(
-                text = strings.appTitle,
-                fontFamily = SpaceGroteskFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 22.sp,
-                letterSpacing = 2.sp,
-                color = palette.textPrimary
+                text = "Glory VPN",
+                style = TextStyle(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 26.sp,
+                    letterSpacing = 1.8.sp,
+                    brush = Brush.linearGradient(listOf(palette.textPrimary, palette.accent))
+                )
             )
             CircularProgressIndicator(
                 color = palette.accent,
@@ -150,23 +156,25 @@ fun LoginScreen(
     val palette = LocalGloryColors.current
     val clipboard = LocalClipboardManager.current
     val scrollState = rememberScrollState()
+    var showQrScanner by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
     ) {
+        // Subtle atmospheric hero glow at top
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(260.dp)
+                .height(250.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.img_glory_banner_1797451479285),
                 contentDescription = stringResource(R.string.cd_login_banner),
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(if (palette.isDark) 0.42f else 0.16f),
+                    .alpha(if (palette.isDark) 0.36f else 0.14f),
                 contentScale = ContentScale.Crop
             )
             Box(
@@ -176,7 +184,7 @@ fun LoginScreen(
                         Brush.verticalGradient(
                             colors = listOf(
                                 palette.background.copy(alpha = 0.25f),
-                                palette.background.copy(alpha = 0.80f),
+                                palette.background.copy(alpha = 0.84f),
                                 palette.background
                             )
                         )
@@ -193,92 +201,68 @@ fun LoginScreen(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar with theme + language switchers
+            // Minimal top controls (Theme + Language only)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.card.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, palette.border)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent)
-                    )
-                    Text(
-                        text = strings.appTitle,
-                        fontFamily = SpaceGroteskFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        letterSpacing = 1.8.sp,
-                        color = palette.textPrimary
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.card.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, palette.border)
-                    ) {
-                        IconButton(
-                            onClick = onToggleTheme,
-                            modifier = Modifier.testTag("login_theme_toggle")
-                        ) {
-                            Icon(
-                                imageVector = if (palette.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                                contentDescription = strings.appearanceLabel,
-                                tint = palette.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onToggleLanguage,
-                        modifier = Modifier.testTag("login_language_toggle"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, palette.border),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = palette.card.copy(alpha = 0.85f),
-                            contentColor = palette.textPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    IconButton(
+                        onClick = onToggleTheme,
+                        modifier = Modifier.testTag("login_theme_toggle")
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Language,
-                            contentDescription = stringResource(R.string.cd_language_switch),
-                            modifier = Modifier.size(18.dp),
-                            tint = palette.accent
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = strings.languageToggleLabel,
-                            style = MaterialTheme.typography.labelLarge
+                            imageVector = if (palette.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = strings.appearanceLabel,
+                            tint = palette.accent,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = onToggleLanguage,
+                    modifier = Modifier.testTag("login_language_toggle"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = palette.card.copy(alpha = 0.85f),
+                        contentColor = palette.textPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Language,
+                        contentDescription = stringResource(R.string.cd_language_switch),
+                        modifier = Modifier.size(18.dp),
+                        tint = palette.accent
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = strings.languageToggleLabel,
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(40.dp))
 
+            // Hero Logo
             Box(
                 modifier = Modifier
-                    .size(92.dp)
-                    .clip(RoundedCornerShape(26.dp))
+                    .size(104.dp)
+                    .clip(RoundedCornerShape(28.dp))
                     .border(
-                        width = 1.5.dp,
+                        width = 1.8.dp,
                         brush = Brush.linearGradient(colors = listOf(palette.accent, palette.emerald)),
-                        shape = RoundedCornerShape(26.dp)
+                        shape = RoundedCornerShape(28.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -292,51 +276,22 @@ fun LoginScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = palette.accentContainer,
-                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = strings.loginBadge,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.accent
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+            // Clean stylish Glory VPN wordmark directly under logo (no extra clutter texts)
             Text(
-                text = strings.loginHeadline,
-                style = MaterialTheme.typography.headlineMedium,
-                color = palette.textPrimary,
+                text = "Glory VPN",
+                style = TextStyle(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 30.sp,
+                    letterSpacing = 1.6.sp,
+                    brush = Brush.linearGradient(listOf(palette.textPrimary, palette.accent))
+                ),
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(34.dp))
 
-            Text(
-                text = strings.loginSubtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.textMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 420.dp)
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
+            // Minimal Subscription Input Card (Link + Paste + QR + Verify)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -348,18 +303,38 @@ fun LoginScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = strings.subLinkLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
+                        OutlinedButton(
+                            onClick = { showQrScanner = true },
+                            enabled = !isVerifying,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("scan_qr_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = palette.accentContainer.copy(alpha = 0.55f),
+                                contentColor = palette.accent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = strings.qrScanAction,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = strings.qrScanAction,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
 
                         OutlinedButton(
                             onClick = {
@@ -369,24 +344,27 @@ fun LoginScreen(
                                 }
                             },
                             enabled = !isVerifying,
-                            modifier = Modifier.testTag("paste_sub_link_button"),
-                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("paste_sub_link_button"),
+                            shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, palette.border),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = palette.elevated,
-                                contentColor = palette.accent
+                                contentColor = palette.textPrimary
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentPaste,
                                 contentDescription = stringResource(R.string.cd_paste_link),
-                                modifier = Modifier.size(16.dp)
+                                tint = palette.accent,
+                                modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = strings.pasteAction,
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
@@ -455,12 +433,6 @@ fun LoginScreen(
                             )
                         )
                     }
-
-                    Text(
-                        text = strings.subLinkHelper,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                        color = palette.textMuted
-                    )
 
                     AnimatedVisibility(
                         visible = !errorMessage.isNullOrBlank(),
@@ -537,25 +509,29 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(28.dp))
 
-            Text(
-                text = strings.strictPanelNotice,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-                color = palette.textSubtle,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 420.dp)
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
+            // Footer: App Version ONLY
             Text(
                 text = "${strings.appVersionLabel}: $appVersionText",
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSubtle
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 12.sp,
+                color = palette.textSubtle,
+                modifier = Modifier.testTag("login_app_version")
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onQrScanned = { scanned ->
+                showQrScanner = false
+                onLinkChanged(scanned)
+                onSubmit()
+            },
+            onDismiss = { showQrScanner = false }
+        )
     }
 }

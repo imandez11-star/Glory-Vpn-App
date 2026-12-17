@@ -1,12 +1,21 @@
 package com.v2ray.ang.glory
 
+import android.Manifest
+import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,7 +41,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,21 +71,26 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.R
 import java.util.concurrent.Executors
 
 /**
- * Mandatory Jetpack Compose Material 3 Subscriber Login Gate for Glory VPN (2dust/v2rayNG build).
- * Supports Dark & Light themes, Persian RTL / English LTR, pre-extracts geo assets early,
- * and validates live against the Cloudflare Worker panel (/api/app/check/{token}).
+ * Minimal Jetpack Compose Material 3 Subscriber Login Gate for Glory VPN (2dust/v2rayNG build).
+ * Displays only the brand emblem, stylized "Glory VPN" title, QR Scan + Paste + link input,
+ * and app version footer.
  */
 class GloryLoginActivity : ComponentActivity() {
 
@@ -88,6 +101,43 @@ class GloryLoginActivity : ComponentActivity() {
     private var urlInput by mutableStateOf("")
     private var isVerifying by mutableStateOf(false)
     private var errorText by mutableStateOf<String?>(null)
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchNativeQrScanner()
+        } else {
+            errorText = if (isPersian) {
+                "مجوز دوربین داده نشد. می‌توانید تصویر QR را از گالری انتخاب کنید."
+            } else {
+                "Camera permission denied. You can still pick a QR image from gallery."
+            }
+        }
+    }
+
+    private val qrScanLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val scanned = data?.getStringExtra("SCAN_RESULT")
+                ?: data?.getStringExtra("scan_result")
+                ?: data?.getStringExtra("result")
+                ?: data?.dataString
+            if (!scanned.isNullOrBlank()) {
+                handleQrDecoded(scanned.trim())
+            }
+        }
+    }
+
+    private val galleryQrLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            decodeQrFromGalleryUri(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,8 +179,129 @@ class GloryLoginActivity : ComponentActivity() {
                     onToggleTheme = {
                         isDark = GlorySessionPrefs.toggleDarkMode(this)
                     },
+                    onScanQrCamera = { requestQrCameraScan() },
+                    onPickQrGallery = { openGalleryForQr() },
                     onSubmit = { verifyFromInput() }
                 )
+            }
+        }
+    }
+
+    private fun requestQrCameraScan() {
+        if (isVerifying) return
+        errorText = null
+        val scannerIntent = resolveNativeScannerIntent()
+        if (scannerIntent == null) {
+            openGalleryForQr()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchNativeQrScanner()
+        } else {
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (_: Throwable) {
+                openGalleryForQr()
+            }
+        }
+    }
+
+    private fun resolveNativeScannerIntent(): Intent? {
+        val candidates = listOf(
+            "com.v2ray.ang.ui.mobile.ScannerActivity",
+            "com.v2ray.ang.ui.ScannerActivity",
+            "com.v2ray.ang.ui.ScScannerActivity"
+        )
+        for (cls in candidates) {
+            val intent = Intent().setComponent(ComponentName(packageName, cls))
+            if (packageManager.resolveActivity(intent, 0) != null) {
+                return intent
+            }
+        }
+        return null
+    }
+
+    private fun launchNativeQrScanner() {
+        val intent = resolveNativeScannerIntent()
+        if (intent == null) {
+            openGalleryForQr()
+            return
+        }
+        try {
+            qrScanLauncher.launch(intent)
+        } catch (_: Throwable) {
+            openGalleryForQr()
+        }
+    }
+
+    private fun openGalleryForQr() {
+        if (isVerifying) return
+        errorText = null
+        try {
+            galleryQrLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        } catch (_: Throwable) {
+            errorText = if (isPersian) "امکان باز کردن گالری وجود ندارد." else "Unable to open photo picker."
+        }
+    }
+
+    private fun decodeQrFromGalleryUri(uri: Uri) {
+        runBg {
+            val decoded = try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                var sampleSize = 1
+                while (maxDim / sampleSize > 1200) sampleSize *= 2
+
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                if (bmp == null) {
+                    null
+                } else {
+                    try {
+                        val w = bmp.width
+                        val h = bmp.height
+                        val pixels = IntArray(w * h)
+                        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                        val source = RGBLuminanceSource(w, h, pixels)
+                        val binary = BinaryBitmap(HybridBinarizer(source))
+                        MultiFormatReader().decode(binary).text?.trim()
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } catch (_: Throwable) {
+                null
+            }
+
+            runUi {
+                if (!decoded.isNullOrBlank()) {
+                    handleQrDecoded(decoded)
+                } else {
+                    errorText = if (isPersian) {
+                        "کد QR معتبری در این تصویر پیدا نشد."
+                    } else {
+                        "No valid QR code found in this image."
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleQrDecoded(rawQr: String) {
+        val cleaned = rawQr.trim()
+        urlInput = cleaned
+        errorText = null
+        if (GloryCloudflareClient.parsePanelLink(cleaned) != null) {
+            verifyFromInput()
+        } else {
+            errorText = if (isPersian) {
+                "کد QR اسکن‌شده لینک معتبر پنل نیست."
+            } else {
+                "Scanned QR code is not a valid panel subscription link."
             }
         }
     }
@@ -288,6 +459,8 @@ private fun GloryLoginScreen(
     onUrlChanged: (String) -> Unit,
     onToggleLanguage: () -> Unit,
     onToggleTheme: () -> Unit,
+    onScanQrCamera: () -> Unit,
+    onPickQrGallery: () -> Unit,
     onSubmit: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
@@ -298,18 +471,18 @@ private fun GloryLoginScreen(
             .fillMaxSize()
             .background(palette.background)
     ) {
-        // Atmospheric banner fade
+        // Subtle atmospheric banner fade
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(250.dp)
+                .height(260.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.glory_banner),
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(if (palette.isDark) 0.40f else 0.14f),
+                    .alpha(if (palette.isDark) 0.36f else 0.12f),
                 contentScale = ContentScale.Crop
             )
             Box(
@@ -318,8 +491,8 @@ private fun GloryLoginScreen(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                palette.background.copy(alpha = 0.25f),
-                                palette.background.copy(alpha = 0.80f),
+                                palette.background.copy(alpha = 0.20f),
+                                palette.background.copy(alpha = 0.82f),
                                 palette.background
                             )
                         )
@@ -336,34 +509,14 @@ private fun GloryLoginScreen(
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar
+            // Minimal top utility bar (Theme + Language only)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent)
-                    )
-                    Text(
-                        text = "GLORY VPN",
-                        fontFamily = GlorySpaceGroteskFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        letterSpacing = 1.6.sp,
-                        color = palette.textPrimary
-                    )
-                }
-
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -405,17 +558,17 @@ private fun GloryLoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(40.dp))
 
             // Brand emblem
             Box(
                 modifier = Modifier
-                    .size(90.dp)
-                    .clip(RoundedCornerShape(26.dp))
+                    .size(104.dp)
+                    .clip(RoundedCornerShape(30.dp))
                     .border(
-                        width = 1.5.dp,
+                        width = 1.8.dp,
                         brush = Brush.linearGradient(listOf(palette.accent, palette.emerald)),
-                        shape = RoundedCornerShape(26.dp)
+                        shape = RoundedCornerShape(30.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -429,55 +582,23 @@ private fun GloryLoginScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = palette.accentContainer,
-                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = GloryIcons.Shield,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isPersian) "ورود اختصاصی مشترکین" else "SUBSCRIBER ACCESS",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.accent
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
+            // Stylized "Glory VPN" wordmark only
             Text(
-                text = if (isPersian) "اتصال امن و پرسرعت" else "Fast & Private Tunnel",
-                style = MaterialTheme.typography.headlineMedium,
-                color = palette.textPrimary,
-                textAlign = TextAlign.Center
+                text = "Glory VPN",
+                style = TextStyle(
+                    fontFamily = GlorySpaceGroteskFont,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 32.sp,
+                    letterSpacing = 0.8.sp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(palette.textPrimary, palette.accent)
+                    )
+                )
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(34.dp))
 
-            Text(
-                text = if (isPersian) {
-                    "برای ورود به برنامه، لینک اختصاصی اشتراک دریافت‌شده از پنل Glory VPN را وارد کنید."
-                } else {
-                    "Enter your dedicated subscription link from your Glory VPN Cloudflare panel."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.textMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 420.dp)
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
+            // Minimal Subscription Entry Card
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -489,18 +610,51 @@ private fun GloryLoginScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    // Quick Actions Row: Scan QR + Gallery QR + Paste
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (isPersian) "لینک اختصاصی اشتراک" else "Subscription Link",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary
-                        )
+                        OutlinedButton(
+                            onClick = onScanQrCamera,
+                            enabled = !isVerifying,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = palette.accentContainer.copy(alpha = 0.45f),
+                                contentColor = palette.accent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                        ) {
+                            Icon(imageVector = GloryIcons.QrCode, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isPersian) "اسکن QR" else "Scan QR",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.elevated,
+                            border = BorderStroke(1.dp, palette.border)
+                        ) {
+                            IconButton(
+                                onClick = onPickQrGallery,
+                                enabled = !isVerifying
+                            ) {
+                                Icon(
+                                    imageVector = GloryIcons.Gallery,
+                                    contentDescription = if (isPersian) "QR از گالری" else "QR from gallery",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
 
                         OutlinedButton(
                             onClick = {
@@ -508,19 +662,19 @@ private fun GloryLoginScreen(
                                 if (text.isNotEmpty()) onUrlChanged(text)
                             },
                             enabled = !isVerifying,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, palette.border),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = palette.elevated,
-                                contentColor = palette.accent
+                                contentColor = palette.textPrimary
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
                         ) {
-                            Icon(imageVector = GloryIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(imageVector = GloryIcons.Copy, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isPersian) "جای‌گذاری" else "Paste",
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelLarge
                             )
                         }
                     }
@@ -538,7 +692,7 @@ private fun GloryLoginScreen(
                             ),
                             placeholder = {
                                 Text(
-                                    text = "https://sub.spotacc.ir/sub/...",
+                                    text = "https://.../sub/...",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = GloryMonoFont),
                                     color = palette.textSubtle,
                                     maxLines = 1
@@ -568,16 +722,6 @@ private fun GloryLoginScreen(
                             keyboardActions = KeyboardActions(onDone = { if (!isVerifying) onSubmit() })
                         )
                     }
-
-                    Text(
-                        text = if (isPersian) {
-                            "فقط لینک‌های اختصاصی پنل (/sub/ یا /info/) پذیرفته می‌شوند"
-                        } else {
-                            "Only dedicated panel links (/sub/ or /info/) are accepted"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textMuted
-                    )
 
                     AnimatedVisibility(visible = !errorText.isNullOrBlank(), enter = fadeIn(), exit = fadeOut()) {
                         Surface(
@@ -617,14 +761,14 @@ private fun GloryLoginScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (isPersian) "در حال بررسی اشتراک..." else "Verifying subscription...",
+                                text = if (isPersian) "در حال ورود..." else "Signing in...",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         } else {
                             Icon(imageVector = GloryIcons.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isPersian) "تایید اشتراک و ورود" else "Verify & Enter",
+                                text = if (isPersian) "ورود" else "Sign In",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -632,30 +776,18 @@ private fun GloryLoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.weight(1f, fill = true))
+            Spacer(modifier = Modifier.height(28.dp))
 
+            // App Version Footer ONLY
             Text(
-                text = if (isPersian) {
-                    "اعتبار، تاریخ انقضا و حجم اشتراک به‌صورت آنلاین از سرور کلادفلر بررسی می‌شود."
-                } else {
-                    "Status, expiration, and quota are verified live against your Cloudflare panel."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textSubtle,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 420.dp)
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = if (isPersian) "نسخه برنامه: $versionText" else "App Version: $versionText",
+                text = versionText,
                 fontFamily = GloryMonoFont,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = palette.textSubtle
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 }

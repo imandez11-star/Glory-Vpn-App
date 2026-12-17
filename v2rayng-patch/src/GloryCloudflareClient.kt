@@ -5,12 +5,14 @@ import android.util.Base64
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.util.UUID
 
 data class GloryPanelParts(
     val origin: String,
@@ -28,12 +30,28 @@ data class GlorySubInfo(
     val panelOrigin: String,
     val token: String,
     val brandName: String = "GLORY VPN"
-)
+) {
+    val isUnlimitedQuota: Boolean
+        get() = totalGB <= 0.0 || totalGB >= 9999.0
+}
 
 sealed class GloryCheckResult {
     data class Ok(val info: GlorySubInfo) : GloryCheckResult()
     data class Rejected(val reason: String) : GloryCheckResult()
     data class NetworkError(val detail: String) : GloryCheckResult()
+}
+
+sealed class GloryUsageSyncResult {
+    data class Synced(
+        val usedBytes: Long,
+        val totalGB: Double,
+        val quotaExceeded: Boolean,
+        val serverMessage: String?
+    ) : GloryUsageSyncResult()
+
+    data object EndpointNotEnabledYet : GloryUsageSyncResult()
+    data class Rejected(val reason: String) : GloryUsageSyncResult()
+    data class NetworkError(val detail: String) : GloryUsageSyncResult()
 }
 
 object GlorySessionPrefs {
@@ -50,6 +68,9 @@ object GlorySessionPrefs {
     private const val KEY_LANG = "lang"
     private const val KEY_DARK_MODE = "dark_mode"
     private const val KEY_AUTO_BEST = "auto_best_server"
+    private const val KEY_BYPASS_IRAN = "bypass_iran"
+    private const val KEY_PINNED_SERVERS = "pinned_server_keys"
+    private const val KEY_DEVICE_ID = "glory_device_id"
     private const val KEY_SUB_ID = "v2rayng_sub_id"
 
     fun save(context: Context, info: GlorySubInfo) {
@@ -61,8 +82,19 @@ object GlorySessionPrefs {
             .putInt(KEY_DAYS_LEFT, info.daysLeft)
             .putFloat(KEY_TOTAL_GB, info.totalGB.toFloat())
             .putLong(KEY_USED_BYTES, info.usedBytes)
-            .putLong(KEY_EXPIRE_AT, info.expireAt)
+            .putLong(KEY_EXPIRE_AT, GloryJalali.normalizeEpochMillis(info.expireAt))
             .putString(KEY_BRAND, info.brandName)
+            .apply()
+    }
+
+    fun updateUsageCache(context: Context, usedBytes: Long, totalGB: Double) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_USED_BYTES, usedBytes.coerceAtLeast(0L))
+            .apply {
+                if (totalGB >= 0.0) {
+                    putFloat(KEY_TOTAL_GB, totalGB.toFloat())
+                }
+            }
             .apply()
     }
 
@@ -76,7 +108,7 @@ object GlorySessionPrefs {
             daysLeft = sp.getInt(KEY_DAYS_LEFT, 0),
             totalGB = sp.getFloat(KEY_TOTAL_GB, 0f).toDouble(),
             usedBytes = sp.getLong(KEY_USED_BYTES, 0L),
-            expireAt = sp.getLong(KEY_EXPIRE_AT, 0L),
+            expireAt = GloryJalali.normalizeEpochMillis(sp.getLong(KEY_EXPIRE_AT, 0L)),
             subUrl = subUrl,
             panelOrigin = origin,
             token = token,
@@ -132,15 +164,59 @@ object GlorySessionPrefs {
             .apply()
     }
 
+    fun isBypassIran(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BYPASS_IRAN, true)
+    }
+
+    fun setBypassIran(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_BYPASS_IRAN, enabled)
+            .apply()
+    }
+
+    fun getPinnedServerKeys(context: Context): Set<String> {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_PINNED_SERVERS, emptySet())
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    fun togglePinnedServer(context: Context, stablePinKey: String): Set<String> {
+        val next = getPinnedServerKeys(context).toMutableSet()
+        if (stablePinKey in next) {
+            next.remove(stablePinKey)
+        } else {
+            next.add(stablePinKey)
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_PINNED_SERVERS, next)
+            .apply()
+        return next
+    }
+
+    fun getOrCreateDeviceId(context: Context): String {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = sp.getString(KEY_DEVICE_ID, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = "android-" + UUID.randomUUID().toString().replace("-", "").take(16)
+        sp.edit().putString(KEY_DEVICE_ID, created).apply()
+        return created
+    }
+
     fun clear(context: Context) {
         val lang = if (isPersian(context)) "FA" else "EN"
         val dark = isDarkMode(context)
         val autoBest = isAutoBestServer(context)
+        val bypassIran = isBypassIran(context)
+        val deviceId = getOrCreateDeviceId(context)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .clear()
             .putString(KEY_LANG, lang)
             .putBoolean(KEY_DARK_MODE, dark)
             .putBoolean(KEY_AUTO_BEST, autoBest)
+            .putBoolean(KEY_BYPASS_IRAN, bypassIran)
+            .putString(KEY_DEVICE_ID, deviceId)
             .apply()
     }
 }
@@ -192,7 +268,7 @@ object GloryCloudflareClient {
                 connectTimeout = 15000
                 readTimeout = 15000
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "GloryVPN-Android/1.0")
+                setRequestProperty("User-Agent", "GloryVPN-Android/2.0")
             }
 
             val code = conn.responseCode
@@ -227,12 +303,41 @@ object GloryCloudflareClient {
             val subUrl = json.optString("subUrl").takeIf { it.startsWith("https://") }
                 ?: parts.canonicalSubUrl
 
+            val resolvedUsername = listOf(
+                json.optString("username"),
+                json.optString("name"),
+                json.optString("user"),
+                json.optString("email")
+            ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: "Glory User"
+
+            val rawExpire = json.optLong("expireAt", 0L).let { v ->
+                if (v > 0L) v else json.optLong("expire", 0L)
+            }
+            val normalizedExpire = GloryJalali.normalizeEpochMillis(rawExpire)
+
+            val rawUsedBytes = json.optLong("usedBytes", -1L).let { ub ->
+                if (ub >= 0L) ub
+                else {
+                    val usedGb = json.optDouble("usedGB", -1.0)
+                    if (usedGb >= 0.0) (usedGb * 1_073_741_824.0).toLong() else 0L
+                }
+            }
+
+            val totalGb = json.optDouble("totalGB", 0.0).takeIf { !it.isNaN() } ?: 0.0
+            val daysLeft = json.optInt("daysLeft", -1).let { d ->
+                if (d >= 0) d
+                else if (normalizedExpire > 0L) {
+                    ((normalizedExpire - System.currentTimeMillis()) / 86_400_000L).toInt().coerceAtLeast(0)
+                } else 999
+            }
+
             val info = GlorySubInfo(
-                username = json.optString("username", "Glory User").ifBlank { "Glory User" },
-                daysLeft = json.optInt("daysLeft", 0),
-                totalGB = json.optDouble("totalGB", 0.0),
-                usedBytes = json.optLong("usedBytes", 0L),
-                expireAt = json.optLong("expireAt", 0L),
+                username = resolvedUsername.trim(),
+                daysLeft = daysLeft,
+                totalGB = totalGb,
+                usedBytes = rawUsedBytes.coerceAtLeast(0L),
+                expireAt = normalizedExpire,
                 subUrl = subUrl,
                 panelOrigin = parts.origin,
                 token = parts.token
@@ -240,6 +345,97 @@ object GloryCloudflareClient {
             GloryCheckResult.Ok(info)
         } catch (e: Exception) {
             GloryCheckResult.NetworkError(e.localizedMessage ?: "Connection failed")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Reports client-measured Xray proxy traffic delta to the Cloudflare panel.
+     * Endpoint: POST {panelOrigin}/api/app/usage/{token}
+     * Returns EndpointNotEnabledYet gracefully on HTTP 404/405/501 when the panel
+     * does not yet implement traffic accounting.
+     */
+    fun reportTrafficUsage(
+        panelOrigin: String,
+        token: String,
+        txBytes: Long,
+        rxBytes: Long,
+        batchId: String,
+        deviceId: String,
+        appVersion: String
+    ): GloryUsageSyncResult {
+        val deltaBytes = (txBytes + rxBytes).coerceAtLeast(0L)
+        if (deltaBytes <= 0L) return GloryUsageSyncResult.EndpointNotEnabledYet
+
+        val usageUrl = "$panelOrigin/api/app/usage/$token"
+        var conn: HttpURLConnection? = null
+        return try {
+            val payload = JSONObject().apply {
+                put("deltaBytes", deltaBytes)
+                put("txBytes", txBytes.coerceAtLeast(0L))
+                put("rxBytes", rxBytes.coerceAtLeast(0L))
+                put("batchId", batchId)
+                put("deviceId", deviceId)
+                put("appVersion", appVersion)
+                put("timestamp", System.currentTimeMillis())
+            }
+
+            conn = (URL(usageUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 12000
+                readTimeout = 12000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "GloryVPN-Android/$appVersion")
+            }
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+
+            val code = conn.responseCode
+            if (code == 404 || code == 405 || code == 501) {
+                return GloryUsageSyncResult.EndpointNotEnabledYet
+            }
+
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { s ->
+                BufferedReader(InputStreamReader(s, Charsets.UTF_8)).use { it.readText() }
+            }.orEmpty()
+            val json = try {
+                if (body.isNotBlank()) JSONObject(body) else null
+            } catch (_: Exception) {
+                null
+            }
+
+            if (code == 401 || code == 403) {
+                val reason = json?.optString("reason").orEmpty()
+                    .ifBlank { "اشتراک شما مسدود یا منقضی شده است." }
+                return GloryUsageSyncResult.Rejected(reason)
+            }
+
+            if (code !in 200..299) {
+                return GloryUsageSyncResult.NetworkError("HTTP $code")
+            }
+
+            val status = json?.optString("status").orEmpty()
+            val quotaExceeded = json?.optBoolean("quotaExceeded", false) == true ||
+                status.equals("quota_exceeded", ignoreCase = true)
+            val usedBytes = json?.optLong("usedBytes", -1L) ?: -1L
+            val totalGB = json?.optDouble("totalGB", -1.0)?.takeIf { !it.isNaN() } ?: -1.0
+            val reason = json?.optString("reason")?.takeIf { it.isNotBlank() }
+
+            GloryUsageSyncResult.Synced(
+                usedBytes = usedBytes,
+                totalGB = totalGB,
+                quotaExceeded = quotaExceeded,
+                serverMessage = reason
+            )
+        } catch (e: Exception) {
+            GloryUsageSyncResult.NetworkError(e.localizedMessage ?: "Usage sync failed")
         } finally {
             conn?.disconnect()
         }
