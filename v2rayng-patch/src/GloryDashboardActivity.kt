@@ -305,14 +305,22 @@ class GloryDashboardActivity : ComponentActivity() {
                     } else {
                         "Your data quota has been reached."
                     }
-                    syncPendingTrafficToPanel(force = true)
+                    syncPendingTrafficToPanel(force = true, bypassMinThreshold = true)
                 }
             }
 
-            // Periodic sync every 60s or when >= 2 MB accumulated
-            if (pendingTrafficBytes > 0L &&
-                (now - lastUsageSyncMs >= 60_000L || pendingTrafficBytes >= 2L * 1024L * 1024L)
-            ) {
+            // Cloudflare Free KV-friendly batching (1,000 KV writes/day limit):
+            // Local quota cutoff already runs every 1s on-device with 0 KV writes.
+            // Sync to panel only every 15 min (>=5 MB) or 100 MB burst (unlimited: 30 min >=20 MB or 250 MB).
+            val isUnlimited = currentSub?.isUnlimitedQuota ?: true
+            val minIntervalMs = if (isUnlimited) 30L * 60_000L else 15L * 60_000L
+            val minPeriodicBytes = if (isUnlimited) 20L * 1024L * 1024L else 5L * 1024L * 1024L
+            val burstBytes = if (isUnlimited) 250L * 1024L * 1024L else 100L * 1024L * 1024L
+            val minBurstCooldownMs = if (isUnlimited) 120_000L else 60_000L
+
+            val shouldPeriodicSync = pendingTrafficBytes >= minPeriodicBytes && (now - lastUsageSyncMs >= minIntervalMs)
+            val shouldBurstSync = pendingTrafficBytes >= burstBytes && (now - lastUsageSyncMs >= minBurstCooldownMs)
+            if (shouldPeriodicSync || shouldBurstSync) {
                 syncPendingTrafficToPanel(force = false)
             }
 
@@ -549,7 +557,9 @@ class GloryDashboardActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (pendingTrafficBytes > 0L) {
+        // Pending bytes are safely persisted in MMKV; only spend a KV write on background if >= 25 MB & 5 min elapsed
+        val now = System.currentTimeMillis()
+        if (pendingTrafficBytes >= 25L * 1024L * 1024L && now - lastUsageSyncMs >= 5L * 60_000L) {
             syncPendingTrafficToPanel(force = false)
         }
     }
@@ -562,14 +572,19 @@ class GloryDashboardActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun syncPendingTrafficToPanel(force: Boolean) {
+    private fun syncPendingTrafficToPanel(force: Boolean, bypassMinThreshold: Boolean = false) {
         val activeSub = subInfo ?: return
         val now = System.currentTimeMillis()
         if (!force && now < usageEndpointBackoffUntilMs) return
         if (!usageSyncInFlight.compareAndSet(false, true)) return
 
         val batch = GloryTrafficTracker.snapshotPendingBatch()
-        if (batch == null || batch.totalBytes < (if (force) 1L else 64L * 1024L)) {
+        val minBytes = when {
+            bypassMinThreshold -> 1L
+            force -> 1L * 1024L * 1024L // Skip tiny <1 MB disconnect writes to conserve Cloudflare Free KV quota
+            else -> 5L * 1024L * 1024L
+        }
+        if (batch == null || batch.totalBytes < minBytes) {
             usageSyncInFlight.set(false)
             return
         }
@@ -1335,80 +1350,6 @@ private fun GloryHomeScaffold(
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-
-                    // Quick Bypass Iran Card
-                    item(key = "bypass_iran_card") {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable { onToggleBypassIran(!bypassIran) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = palette.card,
-                            border = BorderStroke(
-                                1.dp,
-                                if (bypassIran) palette.emerald.copy(alpha = 0.45f) else palette.border
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(if (bypassIran) palette.emeraldContainer else palette.elevated),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = GloryIcons.Shield,
-                                            contentDescription = null,
-                                            tint = if (bypassIran) palette.emerald else palette.textMuted,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(
-                                            text = if (isPersian) "دور زدن خودکار سایت‌ها و آی‌پی‌های ایران" else "Auto-Bypass Iran Sites & IPs",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (bypassIran) {
-                                                if (isPersian) "فعال • بانک‌ها و سایت‌های داخلی مستقیم وصل می‌شوند" else "Active • .ir & Iranian IPs connect directly"
-                                            } else {
-                                                if (isPersian) "خاموش • تمام ترافیک از VPN عبور می‌کند" else "Off • All traffic routes through VPN"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (bypassIran) palette.emerald else palette.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Switch(
-                                    checked = bypassIran,
-                                    onCheckedChange = onToggleBypassIran,
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = palette.onAccent,
-                                        checkedTrackColor = palette.emerald
-                                    )
-                                )
                             }
                         }
                     }

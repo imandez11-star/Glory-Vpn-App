@@ -233,8 +233,8 @@ object GloryCloudflareClient {
         }
 
         val scheme = uri.scheme?.lowercase() ?: return null
-        val host = uri.host ?: return null
-        if (scheme != "https" || host.isBlank()) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (scheme != "https" || host.isBlank() || isPrivateOrLoopbackHost(host)) return null
 
         val portPart = if (uri.port != -1 && uri.port != 443) ":${uri.port}" else ""
         val origin = "$scheme://$host$portPart"
@@ -251,12 +251,28 @@ object GloryCloudflareClient {
             else -> ""
         }
 
-        if (token.isBlank()) return null
+        if (token.isBlank() || !SAFE_TOKEN_REGEX.matches(token)) return null
         return GloryPanelParts(
             origin = origin,
             token = token,
             canonicalSubUrl = "$origin/sub/$token"
         )
+    }
+
+    private val SAFE_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{3,128}$")
+
+    private fun isPrivateOrLoopbackHost(host: String): Boolean {
+        val h = host.trim('[', ']').lowercase()
+        return h == "localhost" ||
+            h == "::1" ||
+            h == "0.0.0.0" ||
+            h.startsWith("127.") ||
+            h.startsWith("10.") ||
+            h.startsWith("192.168.") ||
+            h.startsWith("169.254.") ||
+            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(h) ||
+            h.endsWith(".local") ||
+            h.endsWith(".internal")
     }
 
     fun verifySubscription(parts: GloryPanelParts): GloryCheckResult {

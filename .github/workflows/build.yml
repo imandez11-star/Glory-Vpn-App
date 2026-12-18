@@ -1,4 +1,4 @@
-name: Build & Release Glory VPN (v2rayNG Core)
+name: Build & Release Glory VPN (Android + Windows)
 
 on:
   push:
@@ -192,10 +192,10 @@ jobs:
             K_ALIAS="androiddebugkey"
             K_PASS="android"
           else
-            echo "::warning::No persistent keystore found; generating fallback keystore..."
-            KS_PASS="GloryVpnRelease2026!"
+            echo "::warning::No persistent keystore found; generating ephemeral fallback keystore..."
+            KS_PASS=$(openssl rand -hex 16)
             K_ALIAS="gloryvpn"
-            K_PASS="GloryVpnRelease2026!"
+            K_PASS="$KS_PASS"
             keytool -genkeypair -v \
               -keystore "$KEYSTORE_PATH" \
               -alias "$K_ALIAS" \
@@ -245,37 +245,167 @@ jobs:
           sign_variant "armeabi-v7a" "armeabi-v7a"
           sign_variant "universal" "universal"
 
-          (cd release_apks && sha256sum *.apk > SHA256SUMS.txt)
+          (cd release_apks && sha256sum *.apk > SHA256SUMS-Android.txt)
           ls -lh release_apks/
           rm -f "$KEYSTORE_PATH"
 
-      - name: Publish Signed APKs directly to GitHub Releases
+      - name: Upload Android Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: glory-android-apks
+          path: release_apks/*
+          if-no-files-found: error
+
+  build-glory-vpn-windows:
+    name: Build Glory VPN Windows x64 (Branded Installer + Portable ZIP)
+    runs-on: windows-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+
+    steps:
+      - name: Checkout Glory VPN Repository
+        uses: actions/checkout@v4
+
+      - name: Compute Version & Release Tag
+        id: meta
+        shell: pwsh
+        run: |
+          $ver = "2.0.${{ github.run_number }}"
+          $tag = "${{ github.event.inputs.release_version }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            if ("${{ github.ref }}".StartsWith("refs/tags/")) {
+              $tag = "${{ github.ref }}".Substring(10)
+            } else {
+              $tag = "glory-v${{ github.run_number }}"
+            }
+          }
+          "version_name=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building Glory VPN Windows $ver ($tag)"
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish Self-Contained Glory VPN Windows x64
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version_name }}"
+          dotnet publish windows-app/GloryVPN.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=$ver `
+            -p:AssemblyVersion="$ver.0" `
+            -p:FileVersion="$ver.0" `
+            -o windows-app/publish-win-x64
+
+      - name: Bundle sing-box 1.11 TUN Core, wintun.dll & Iran Rule-Sets
+        shell: pwsh
+        run: |
+          $coreDir = "windows-app/publish-win-x64/core"
+          New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
+
+          # 1. Official SagerNet/sing-box v1.11.15 Windows amd64 (exact schema match)
+          $sbVer = "1.11.15"
+          $sbUrl = "https://github.com/SagerNet/sing-box/releases/download/v$sbVer/sing-box-$sbVer-windows-amd64.zip"
+          Invoke-WebRequest -Uri $sbUrl -OutFile "sing-box.zip"
+          Expand-Archive -Path "sing-box.zip" -DestinationPath "sb_tmp" -Force
+          $sbExe = Get-ChildItem -Path "sb_tmp" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+          if (-not $sbExe) { throw "sing-box.exe not found in archive!" }
+          Copy-Item $sbExe.FullName -Destination "$coreDir/sing-box.exe" -Force
+
+          # 2. Official Wintun driver (amd64 wintun.dll)
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun.zip"
+          Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_tmp" -Force
+          Copy-Item "wintun_tmp/wintun/bin/amd64/wintun.dll" -Destination "$coreDir/wintun.dll" -Force
+
+          # 3. Iran-optimized sing-box binary rule-sets (.srs)
+          try {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ir.srs" -OutFile "$coreDir/geosite-ir.srs"
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs" -OutFile "$coreDir/geoip-ir.srs"
+          } catch {
+            Write-Warning "Optional .srs rule-sets download failed; built-in Iran domain fallback remains active."
+          }
+
+          Get-ChildItem $coreDir
+
+      - name: Package Windows Portable ZIP (with portable.flag)
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.release_tag }}"
+          New-Item -ItemType Directory -Force -Path "release_windows" | Out-Null
+          Copy-Item -Path "windows-app/publish-win-x64" -Destination "portable_stage/GloryVPN-Portable" -Recurse -Force
+          New-Item -ItemType File -Path "portable_stage/GloryVPN-Portable/portable.flag" -Force | Out-Null
+          Compress-Archive -Path "portable_stage/GloryVPN-Portable/*" -DestinationPath "release_windows/GloryVPN-$tag-Windows-x64-Portable.zip" -Force
+
+      - name: Build Custom Branded Windows Installer EXE (Inno Setup 6)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version_name }}"
+          $tag = "${{ steps.meta.outputs.release_tag }}"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc `
+            "/DAppVersion=$ver" `
+            "/DPublishDir=..\publish-win-x64" `
+            "/DOutputFileName=GloryVPN-$tag-Windows-x64-Setup" `
+            "windows-app/installer/GloryVPN.iss"
+          Copy-Item "windows-app/dist/GloryVPN-$tag-Windows-x64-Setup.exe" -Destination "release_windows/" -Force
+          Get-FileHash release_windows/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii "release_windows/SHA256SUMS-Windows.txt"
+          Get-ChildItem release_windows
+
+      - name: Upload Windows Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: glory-windows-packages
+          path: release_windows/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (Android APKs + Windows Installer & Portable)
+    needs: [ build-glory-vpn, build-glory-vpn-windows ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Android & Windows Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all_release_files
+          merge-multiple: true
+
+      - name: Publish Unified GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: "Glory VPN ${{ env.RELEASE_TAG }}"
+          tag_name: ${{ needs.build-glory-vpn-windows.outputs.release_tag }}
+          name: "Glory VPN ${{ needs.build-glory-vpn-windows.outputs.release_tag }}"
           draft: false
           prerelease: false
           generate_release_notes: false
           body: |
-            ## ⚡ Glory VPN (${{ env.RELEASE_TAG }} • v${{ env.GLORY_VERSION_NAME }})
+            ## ⚡ Glory VPN (${{ needs.build-glory-vpn-windows.outputs.release_tag }} • v${{ needs.build-glory-vpn-windows.outputs.version_name }})
 
-            Built automatically from official `2dust/v2rayNG` with `--recurse-submodules`, `libhev-socks5-tunnel.so` compiled via Android NDK (`compile-hevtun.sh`), exact-matched `libv2ray.aar`, and Iran-optimized `geoip.dat` + `geosite.dat`.
-
-            ### Included Signed APKs (Seamless In-Place Updates Enabled)
+            ### 📱 Android Signed APKs (Seamless In-Place Updates)
             - **arm64-v8a** — Modern 64-bit Android devices (recommended)
             - **armeabi-v7a** — Older 32-bit Android devices
-            - **universal** — All CPU architectures in one package
+            - **universal** — All CPU architectures
 
-            > **Seamless Updates:** All future builds share the exact same persistent signing certificate and strictly increasing `versionCode` (${{ env.GLORY_VERSION_CODE }}), so you can install new releases directly over the previous version without uninstalling.
+            ### 💻 Windows x64 Packages (TUN + Discord Voice & Go Live Ready)
+            - **GloryVPN-*-Windows-x64-Setup.exe** — Custom Branded Windows Installer (auto-upgrades cleanly)
+            - **GloryVPN-*-Windows-x64-Portable.zip** — Zero-install Portable Edition (`portable.flag` enabled)
 
             ### Highlights
-            - Clean minimal Login screen with **Camera & Gallery QR Code Scanner**
-            - **Exact Persian (Shamsi) Expiry Date** & subscriber username fetched live from the panel
-            - **Client-Side VPN Traffic Accounting** (`POST /api/app/usage/{token}`) with idempotent sync and automatic fallback
-            - **Auto-Bypass Iranian Sites & IPs** (`geosite:category-ir` + `geoip:ir` direct routing toggle)
-            - **Pin Favorite Servers** + Auto-Ping ascending latency sort + Smart Best Server
-            - **Pro Split Tunneling**, Dark/Light Themes, Persian/English RTL/LTR, and Live Diagnostics Logs
+            - **Pro Windows Split Tunneling (Wintun TUN + Full-Cone UDP)**: Discord Voice & Go Live streaming work seamlessly even when routing only Discord through VPN
+            - **Cloudflare Free KV-Friendly Usage Accounting**: Accurate local 1-second quota cutoff with smart batched sync (~95% fewer KV writes)
+            - **Auto-Bypass Iranian Sites & IPs** cleanly placed inside the Navigation Drawer
+            - **Exact Persian (Shamsi) Expiry Date**, subscriber display name, Pin favorite servers, Auto-Ping ascending sort, Dark/Light themes, and Persian/English RTL/LTR
           files: |
-            release_apks/*.apk
-            release_apks/SHA256SUMS.txt
+            all_release_files/*.apk
+            all_release_files/*.exe
+            all_release_files/*.zip
+            all_release_files/SHA256SUMS*.txt
+

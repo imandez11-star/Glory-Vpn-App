@@ -1,0 +1,827 @@
+<Window x:Class="GloryVpn.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Glory VPN"
+        Width="1040"
+        Height="690"
+        MinWidth="860"
+        MinHeight="580"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None"
+        ResizeMode="CanResize"
+        Background="{DynamicResource BgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI, Tahoma, sans-serif">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="46"
+                      ResizeBorderThickness="6"
+                      CornerRadius="12"
+                      GlassFrameThickness="0"/>
+    </WindowChrome.WindowChrome>
+
+    <Grid x:Name="RootGrid" Background="{DynamicResource BgBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="46"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Custom Top Title Bar -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrushTheme}"
+                BorderThickness="0,0,0,1"
+                Padding="14,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center"
+                            WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button x:Name="DrawerMenuBtn"
+                            Style="{StaticResource IconButton}"
+                            Click="OpenDrawer_Click"
+                            Visibility="Collapsed"
+                            Margin="0,0,8,0"
+                            ToolTip="Menu">
+                        <TextBlock Text="☰" FontSize="17" FontWeight="Bold"/>
+                    </Button>
+                    <Image Source="pack://application:,,,/Assets/glory_logo.png"
+                           Width="24" Height="24" Margin="0,0,8,0"/>
+                    <TextBlock Text="GLORY VPN"
+                               FontWeight="Bold"
+                               FontSize="14.5"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <Border x:Name="TitleStatusPill"
+                            Visibility="Collapsed"
+                            Background="{DynamicResource ElevatedBrush}"
+                            CornerRadius="8"
+                            Padding="8,2"
+                            Margin="10,0,0,0"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="TitleStatusText"
+                                   Text="Offline"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextMutedBrush}"/>
+                    </Border>
+                </StackPanel>
+
+                <!-- Window Controls -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                            WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button x:Name="RefreshSubTopBtn"
+                            Style="{StaticResource IconButton}"
+                            Click="RefreshSub_Click"
+                            Visibility="Collapsed"
+                            ToolTip="Refresh Subscription">
+                        <TextBlock Text="↻" FontSize="16" FontWeight="Bold"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButton}"
+                            Click="ToggleTheme_Click"
+                            ToolTip="Theme">
+                        <TextBlock x:Name="ThemeTopIcon" Text="☀" FontSize="15"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButton}"
+                            Click="ToggleLang_Click"
+                            ToolTip="Language">
+                        <TextBlock x:Name="LangTopText" Text="EN" FontSize="11.5" FontWeight="Bold"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButton}" Click="Minimize_Click" ToolTip="Minimize">
+                        <TextBlock Text="─" FontSize="13"/>
+                    </Button>
+                    <Button Style="{StaticResource IconButton}" Click="CloseToTray_Click" ToolTip="Minimize to Tray">
+                        <TextBlock Text="✕" FontSize="13"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ==================== VIEW 1: CLEAN MINIMAL LOGIN ==================== -->
+        <Grid x:Name="LoginView" Grid.Row="1" Visibility="Visible">
+            <Border MaxWidth="440"
+                    VerticalAlignment="Center"
+                    HorizontalAlignment="Center"
+                    Width="430"
+                    Background="{DynamicResource CardBrush}"
+                    BorderBrush="{DynamicResource BorderBrushTheme}"
+                    BorderThickness="1"
+                    CornerRadius="22"
+                    Padding="32">
+                <StackPanel HorizontalAlignment="Stretch">
+                    <Image Source="pack://application:,,,/Assets/glory_logo.png"
+                           Width="88" Height="88"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,14"/>
+                    <TextBlock Text="Glory VPN"
+                               FontSize="28"
+                               FontWeight="ExtraBold"
+                               HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               Margin="0,0,0,26"/>
+
+                    <TextBox x:Name="LoginLinkBox"
+                             Style="{StaticResource ModernTextBox}"
+                             FlowDirection="LeftToRight"
+                             Margin="0,0,0,12"
+                             ToolTip="https://.../sub/..."/>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="PasteLinkBtn"
+                                Grid.Column="0"
+                                Style="{StaticResource SubtleButton}"
+                                Click="PasteLink_Click"
+                                Content="جای‌گذاری"
+                                Padding="16,11"/>
+                        <Button x:Name="SignInBtn"
+                                Grid.Column="2"
+                                Style="{StaticResource PrimaryButton}"
+                                Click="SignIn_Click"
+                                Content="ورود به اشتراک"
+                                Padding="16,11"/>
+                    </Grid>
+
+                    <Border x:Name="LoginErrorBorder"
+                            Visibility="Collapsed"
+                            Background="{DynamicResource DangerSoftBrush}"
+                            BorderBrush="{DynamicResource DangerBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12,9"
+                            Margin="0,0,0,12">
+                        <TextBlock x:Name="LoginErrorText"
+                                   Foreground="{DynamicResource DangerBrush}"
+                                   TextWrapping="Wrap"
+                                   FontSize="12.5"/>
+                    </Border>
+
+                    <TextBlock x:Name="LoginVersionText"
+                               Text="v2.0.0"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               HorizontalAlignment="Center"
+                               Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- ==================== VIEW 2: MAIN DASHBOARD SHELL ==================== -->
+        <Grid x:Name="DashboardShell" Grid.Row="1" Visibility="Collapsed">
+            <!-- Banner Alert -->
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Border x:Name="TopBanner"
+                        Grid.Row="0"
+                        Visibility="Collapsed"
+                        Margin="18,12,18,0"
+                        CornerRadius="12"
+                        Padding="14,10"
+                        Background="{DynamicResource AccentSoftBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}"
+                        BorderThickness="1">
+                    <Grid>
+                        <TextBlock x:Name="TopBannerText"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   VerticalAlignment="Center"/>
+                        <Button Style="{StaticResource IconButton}"
+                                Width="28" Height="28"
+                                HorizontalAlignment="Right"
+                                Click="DismissBanner_Click">
+                            <TextBlock Text="✕" FontSize="11"/>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- SUB-PAGE A: HOME DASHBOARD -->
+                <Grid x:Name="HomePage" Grid.Row="1" Margin="18,14,18,16" Visibility="Visible">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="360"/>
+                        <ColumnDefinition Width="18"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Column: Power Hero + Best Server + Subscription Summary -->
+                    <StackPanel Grid.Column="0">
+                        <!-- Hero Connect Card -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource BorderBrushTheme}"
+                                BorderThickness="1"
+                                CornerRadius="22"
+                                Padding="22"
+                                Margin="0,0,0,14">
+                            <StackPanel HorizontalAlignment="Center">
+                                <Button x:Name="ConnectPowerBtn"
+                                        Width="148" Height="148"
+                                        Cursor="Hand"
+                                        Click="ConnectToggle_Click"
+                                        BorderThickness="0"
+                                        Background="Transparent">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Grid>
+                                                <Ellipse x:Name="OuterRing"
+                                                         Stroke="{DynamicResource AccentBrush}"
+                                                         StrokeThickness="3"
+                                                         Fill="{DynamicResource AccentSoftBrush}"/>
+                                                <Ellipse x:Name="InnerCircle"
+                                                         Width="118" Height="118"
+                                                         Fill="{DynamicResource AccentBrush}"/>
+                                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                    <TextBlock x:Name="PowerGlyph"
+                                                               Text="⏻"
+                                                               FontSize="40"
+                                                               FontWeight="Bold"
+                                                               Foreground="#FFFFFF"
+                                                               HorizontalAlignment="Center"/>
+                                                    <TextBlock x:Name="PowerSubLabel"
+                                                               Text="اتصال"
+                                                               FontSize="12.5"
+                                                               FontWeight="Bold"
+                                                               Foreground="#FFFFFF"
+                                                               HorizontalAlignment="Center"
+                                                               Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+
+                                <TextBlock x:Name="ConnStateTitle"
+                                           Text="قطع است"
+                                           FontSize="17"
+                                           FontWeight="Bold"
+                                           HorizontalAlignment="Center"
+                                           Margin="0,14,0,2"/>
+                                <TextBlock x:Name="ConnServerSubtitle"
+                                           Text="سروری انتخاب نشده"
+                                           FontSize="12.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           HorizontalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxWidth="310"/>
+
+                                <!-- Live Timer & Speed Bar -->
+                                <Border Background="{DynamicResource ElevatedBrush}"
+                                        CornerRadius="12"
+                                        Padding="12,8"
+                                        Margin="0,14,0,0"
+                                        Width="310">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" HorizontalAlignment="Center">
+                                            <TextBlock x:Name="TimerCaption" Text="مدت" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="TimerValueText" Text="۰۰:۰۰:۰۰" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" HorizontalAlignment="Center">
+                                            <TextBlock x:Name="DownCaption" Text="↓ دانلود" FontSize="10.5" Foreground="{DynamicResource EmeraldBrush}" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="DownSpeedText" Text="0 B/s" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" HorizontalAlignment="Center">
+                                            <TextBlock x:Name="UpCaption" Text="↑ آپلود" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="UpSpeedText" Text="0 B/s" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Smart Best Server Card -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource AccentBrush}"
+                                BorderThickness="1"
+                                CornerRadius="16"
+                                Padding="14,12"
+                                Margin="0,0,0,14"
+                                Cursor="Hand"
+                                MouseLeftButtonUp="BestServerConnect_Click">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock x:Name="BestServerTitle"
+                                               Text="⚡ اتصال هوشمند به بهترین سرور"
+                                               FontSize="13.5"
+                                               FontWeight="Bold"/>
+                                    <TextBlock x:Name="BestServerSubtitle"
+                                               Text="کمترین پینگ به‌صورت خودکار انتخاب می‌شود"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               Margin="0,3,0,0"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <Border Grid.Column="1"
+                                        Background="{DynamicResource AccentBrush}"
+                                        CornerRadius="9"
+                                        Padding="10,6"
+                                        VerticalAlignment="Center">
+                                    <TextBlock x:Name="BestServerPill" Text="بهترین" Foreground="#FFFFFF" FontWeight="Bold" FontSize="11.5"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- Subscription Quick Card -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource BorderBrushTheme}"
+                                BorderThickness="1"
+                                CornerRadius="16"
+                                Padding="16,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <TextBlock x:Name="HomeSubUserText"
+                                               Text="کاربر"
+                                               FontSize="14.5"
+                                               FontWeight="Bold"
+                                               HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="HomeSubRemainText"
+                                               Text="--"
+                                               FontSize="12"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource EmeraldBrush}"
+                                               HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,8">
+                                    <TextBlock x:Name="HomeExpireLabel" Text="تاریخ انقضا:" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="HomeExpireValue" Text="--" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock x:Name="HomeQuotaLabel" Text="حجم مصرفی:" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="HomeQuotaValue" Text="--" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                </Grid>
+                                <ProgressBar x:Name="HomeQuotaProgress"
+                                             Height="7"
+                                             Minimum="0"
+                                             Maximum="100"
+                                             Value="0"
+                                             Foreground="{DynamicResource AccentBrush}"
+                                             Background="{DynamicResource ElevatedBrush}"
+                                             BorderThickness="0"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Right Column: Server List -->
+                    <Border Grid.Column="2"
+                            Background="{DynamicResource CardBrush}"
+                            BorderBrush="{DynamicResource BorderBrushTheme}"
+                            BorderThickness="1"
+                            CornerRadius="22"
+                            Padding="18">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" Margin="0,0,0,12">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="ServersHeaderTitle"
+                                               Text="سرورهای اشتراک"
+                                               FontSize="16"
+                                               FontWeight="Bold"/>
+                                    <Border Background="{DynamicResource ElevatedBrush}"
+                                            CornerRadius="8"
+                                            Padding="8,2"
+                                            Margin="10,0,0,0"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="ServersCountText" Text="0" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}"/>
+                                    </Border>
+                                </StackPanel>
+                                <Button x:Name="PingAllBtn"
+                                        Style="{StaticResource SubtleButton}"
+                                        HorizontalAlignment="Right"
+                                        Click="PingAll_Click"
+                                        Content="⚡ تست پینگ همه"/>
+                            </Grid>
+
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="ServersListControl">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource ElevatedBrush}"
+                                                    BorderThickness="1.2"
+                                                    CornerRadius="14"
+                                                    Padding="12,10"
+                                                    Margin="0,0,0,8"
+                                                    Cursor="Hand"
+                                                    MouseLeftButtonUp="ServerRow_Click"
+                                                    Tag="{Binding}">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <!-- Pin Button -->
+                                                    <Button Grid.Column="0"
+                                                            Style="{StaticResource IconButton}"
+                                                            Width="32" Height="32"
+                                                            Margin="0,0,8,0"
+                                                            Click="TogglePin_Click"
+                                                            Tag="{Binding}"
+                                                            ToolTip="Pin Server">
+                                                        <TextBlock Text="{Binding PinGlyph}"
+                                                                   FontSize="16"
+                                                                   Foreground="{DynamicResource WarningBrush}"/>
+                                                    </Button>
+
+                                                    <!-- Name & Protocol -->
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="{Binding Remark}"
+                                                                       FontWeight="SemiBold"
+                                                                       FontSize="13.5"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       MaxWidth="310"/>
+                                                            <Border Background="{DynamicResource EmeraldSoftBrush}"
+                                                                    CornerRadius="6"
+                                                                    Padding="6,1"
+                                                                    Margin="8,0,0,0"
+                                                                    VerticalAlignment="Center">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsFastest}" Value="True">
+                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="FASTEST" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource EmeraldBrush}"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding Subtitle}"
+                                                                   FontSize="11"
+                                                                   Foreground="{DynamicResource TextMutedBrush}"
+                                                                   Margin="0,2,0,0"/>
+                                                    </StackPanel>
+
+                                                    <!-- Ping Pill -->
+                                                    <Border Grid.Column="2"
+                                                            Background="{DynamicResource CardBrush}"
+                                                            CornerRadius="8"
+                                                            Padding="9,5"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding PingDisplay}"
+                                                                   FontSize="12"
+                                                                   FontWeight="Bold"
+                                                                   Foreground="{Binding PingColorHex}"/>
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- SUB-PAGE B: PRO SPLIT TUNNELING (DISCORD VOICE + GO LIVE CERTIFIED) -->
+                <Grid x:Name="SplitTunnelPage" Grid.Row="1" Margin="18,14,18,16" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Header + Back -->
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource SubtleButton}" Click="BackToHome_Click" Content="←" Margin="0,0,12,0" Padding="12,6"/>
+                            <StackPanel>
+                                <TextBlock x:Name="SplitPageTitle" Text="اسپلیت تانلینگ حرفه‌ای (Split Tunneling)" FontSize="17" FontWeight="Bold"/>
+                                <TextBlock x:Name="SplitPageSubtitle" Text="انتخاب دقیق برنامه‌ها برای عبور از VPN با پشتیبانی کامل از Discord Voice و Go Live" FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <Button x:Name="ApplySplitReconnectBtn"
+                                Style="{StaticResource PrimaryButton}"
+                                HorizontalAlignment="Right"
+                                Click="ApplySplitChanges_Click"
+                                Content="اعمال تغییرات"/>
+                    </Grid>
+
+                    <!-- Mode Selector + Discord Voice & Go Live Boost -->
+                    <Border Grid.Row="1"
+                            Background="{DynamicResource CardBrush}"
+                            BorderBrush="{DynamicResource BorderBrushTheme}"
+                            BorderThickness="1"
+                            CornerRadius="16"
+                            Padding="16"
+                            Margin="0,0,0,12">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="10"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="SplitModeOffBtn" Grid.Column="0" Style="{StaticResource SubtleButton}" Click="SetSplitModeOff_Click" Content="خاموش (همه برنامه‌ها از VPN)"/>
+                                <Button x:Name="SplitModeProxyBtn" Grid.Column="2" Style="{StaticResource SubtleButton}" Click="SetSplitModeProxy_Click" Content="فقط برنامه‌های انتخابی از VPN"/>
+                                <Button x:Name="SplitModeBypassBtn" Grid.Column="4" Style="{StaticResource SubtleButton}" Click="SetSplitModeBypass_Click" Content="همه به‌جز برنامه‌های انتخابی"/>
+                            </Grid>
+
+                            <!-- Discord Voice & Go Live Pro Toggle + Quick Presets -->
+                            <Border Background="{DynamicResource AccentSoftBrush}"
+                                    BorderBrush="{DynamicResource AccentBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="12,10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock x:Name="DiscordBoostTitle"
+                                                   Text="🎮 بهینه‌سازی حرفه‌ای Discord (Voice + Go Live + Full-Cone UDP)"
+                                                   FontWeight="Bold"
+                                                   FontSize="13"/>
+                                        <TextBlock x:Name="DiscordBoostDesc"
+                                                   Text="تمام پروسه‌های کمکی Discord، تماس صوتی WebRTC و استریم لایو را بدون افت کیفیت از تانل عبور می‌دهد."
+                                                   FontSize="11.5"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="DiscordBoostToggle"
+                                              Grid.Column="1"
+                                              Style="{StaticResource ToggleSwitch}"
+                                              IsChecked="True"
+                                              Click="DiscordBoostToggle_Click"
+                                              VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- 1-Click Presets -->
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="PresetDiscordBtn" Style="{StaticResource SubtleButton}" Click="PresetDiscord_Click" Content="🎮 + Discord Pro" Margin="0,0,8,0"/>
+                                <Button x:Name="PresetTelegramBtn" Style="{StaticResource SubtleButton}" Click="PresetTelegram_Click" Content="✈ + Telegram" Margin="0,0,8,0"/>
+                                <Button x:Name="PresetBrowsersBtn" Style="{StaticResource SubtleButton}" Click="PresetBrowsers_Click" Content="🌐 + Chrome / Edge / Firefox" Margin="0,0,8,0"/>
+                                <Button x:Name="PresetSteamBtn" Style="{StaticResource SubtleButton}" Click="PresetSteam_Click" Content="🎯 + Steam" Margin="0,0,8,0"/>
+                                <Button x:Name="BrowseExeBtn" Style="{StaticResource SubtleButton}" Click="BrowseCustomExe_Click" Content="📁 انتخاب فایل .exe دلخواه" Margin="0,0,8,0"/>
+                                <Button x:Name="RescanAppsBtn" Style="{StaticResource SubtleButton}" Click="RescanApps_Click" Content="↻ اسکن برنامه‌های باز"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Search Box -->
+                    <TextBox x:Name="SplitSearchBox"
+                             Grid.Row="2"
+                             Style="{StaticResource ModernTextBox}"
+                             TextChanged="SplitSearchBox_TextChanged"
+                             Margin="0,0,0,10"
+                             ToolTip="Search apps..."/>
+
+                    <!-- Apps List -->
+                    <Border Grid.Row="3"
+                            Background="{DynamicResource CardBrush}"
+                            BorderBrush="{DynamicResource BorderBrushTheme}"
+                            BorderThickness="1"
+                            CornerRadius="16"
+                            Padding="12">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="SplitAppsListControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{DynamicResource ElevatedBrush}"
+                                                CornerRadius="11"
+                                                Padding="12,9"
+                                                Margin="0,0,0,7">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="13.5"/>
+                                                    <TextBlock Text="{Binding DetailLine}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                                                </StackPanel>
+                                                <CheckBox Grid.Column="1"
+                                                          Style="{StaticResource ToggleSwitch}"
+                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                          Click="SplitAppItemToggle_Click"
+                                                          VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+
+                <!-- SUB-PAGE C: LIVE LOGS -->
+                <Grid x:Name="LogsPage" Grid.Row="1" Margin="18,14,18,16" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource SubtleButton}" Click="BackToHome_Click" Content="←" Margin="0,0,12,0" Padding="12,6"/>
+                            <TextBlock x:Name="LogsPageTitle" Text="لاگ زنده سیستم و هسته VPN" FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button x:Name="CopyLogsBtn" Style="{StaticResource SubtleButton}" Click="CopyLogs_Click" Content="کپی همه" Margin="0,0,8,0"/>
+                            <Button x:Name="ClearLogsBtn" Style="{StaticResource SubtleButton}" Click="ClearLogs_Click" Content="پاک کردن"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Border Grid.Row="1"
+                            Background="#060A14"
+                            BorderBrush="{DynamicResource BorderBrushTheme}"
+                            BorderThickness="1"
+                            CornerRadius="16"
+                            Padding="14">
+                        <ScrollViewer x:Name="LogsScrollViewer" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="LogsListControl" FlowDirection="LeftToRight">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                            <TextBlock Text="{Binding Timestamp}" FontFamily="Consolas" FontSize="12" Foreground="#64748B" Margin="0,0,8,0"/>
+                                            <Border Background="{Binding BadgeColorHex}" CornerRadius="5" Padding="6,1" Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding Tag}" FontFamily="Consolas" FontSize="11" FontWeight="Bold" Foreground="#FFFFFF"/>
+                                            </Border>
+                                            <TextBlock Text="{Binding Message}" FontFamily="Consolas" FontSize="12" Foreground="#E2E8F0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <!-- ==================== SLIDE-OUT NAVIGATION DRAWER OVERLAY ==================== -->
+            <Grid x:Name="DrawerOverlay" Visibility="Collapsed">
+                <!-- Backdrop -->
+                <Border Background="#88000000" MouseLeftButtonUp="BackdropCloseDrawer_Click"/>
+
+                <!-- Drawer Panel -->
+                <Border Width="320"
+                        HorizontalAlignment="Left"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource BorderBrushTheme}"
+                        BorderThickness="0,0,1,0"
+                        Padding="20">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- Subscriber Info Card in Drawer -->
+                        <Border Grid.Row="0"
+                                Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource BorderBrushTheme}"
+                                BorderThickness="1"
+                                CornerRadius="16"
+                                Padding="14"
+                                Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Image Source="pack://application:,,,/Assets/glory_logo.png" Width="34" Height="34" Margin="0,0,10,0"/>
+                                        <StackPanel>
+                                            <TextBlock x:Name="DrawerUserName" Text="کاربر" FontWeight="Bold" FontSize="14.5"/>
+                                            <TextBlock x:Name="DrawerBrandSub" Text="GLORY VPN" FontSize="11" Foreground="{DynamicResource TextMutedBrush}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Click="CloseDrawer_Click">
+                                        <TextBlock Text="✕" FontSize="12"/>
+                                    </Button>
+                                </Grid>
+                                <TextBlock x:Name="DrawerExpireText" Text="انقضا: --" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,2"/>
+                                <TextBlock x:Name="DrawerQuotaText" Text="حجم: --" FontSize="12" Foreground="{DynamicResource EmeraldBrush}" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Drawer Menu & Toggles -->
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <Button x:Name="NavHomeBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavHome_Click" Content="🏠  صفحه اصلی" Margin="0,0,0,8" Padding="14,11"/>
+                                <Button x:Name="NavSplitBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavSplit_Click" Content="🔀  اسپلیت تانلینگ (Discord Pro)" Margin="0,0,0,8" Padding="14,11"/>
+                                <Button x:Name="NavLogsBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavLogs_Click" Content="📜  لاگ زنده و عیب‌یابی" Margin="0,0,0,14" Padding="14,11"/>
+
+                                <!-- Bypass Iran Sites & IPs Toggle (Moved Here inside Drawer!) -->
+                                <Border Background="{DynamicResource CardBrush}"
+                                        BorderBrush="{DynamicResource EmeraldBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="14"
+                                        Padding="12,10"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                            <TextBlock x:Name="DrawerBypassIranTitle" Text="دور زدن سایت‌ها و آی‌پی‌های ایران" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="DrawerBypassIranSub" Text="سایت‌های ایرانی و بانکی مستقیم باز می‌شوند" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="DrawerBypassIranToggle"
+                                                  Grid.Column="1"
+                                                  Style="{StaticResource ToggleSwitch}"
+                                                  IsChecked="True"
+                                                  Click="BypassIranToggle_Click"
+                                                  VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Dark Mode Toggle -->
+                                <Border Background="{DynamicResource CardBrush}"
+                                        BorderBrush="{DynamicResource BorderBrushTheme}"
+                                        BorderThickness="1"
+                                        CornerRadius="14"
+                                        Padding="12,10"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <TextBlock x:Name="DrawerThemeLabel" Text="حالت تاریک (Dark Mode)" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="DrawerThemeToggle"
+                                                  Style="{StaticResource ToggleSwitch}"
+                                                  HorizontalAlignment="Right"
+                                                  IsChecked="True"
+                                                  Click="ToggleTheme_Click"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Launch on Windows Startup Toggle -->
+                                <Border Background="{DynamicResource CardBrush}"
+                                        BorderBrush="{DynamicResource BorderBrushTheme}"
+                                        BorderThickness="1"
+                                        CornerRadius="14"
+                                        Padding="12,10"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <TextBlock x:Name="DrawerStartupLabel" Text="اجرا با روشن شدن ویندوز" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="DrawerStartupToggle"
+                                                  Style="{StaticResource ToggleSwitch}"
+                                                  HorizontalAlignment="Right"
+                                                  Click="StartupToggle_Click"/>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Language Switcher -->
+                                <Button x:Name="DrawerLangBtn" Style="{StaticResource SubtleButton}" Click="ToggleLang_Click" Content="🌐  تغییر زبان (فارسی / English)" Padding="14,10" Margin="0,0,0,10"/>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- Drawer Footer: Version + Sign Out -->
+                        <StackPanel Grid.Row="2" Margin="0,12,0,0">
+                            <TextBlock x:Name="DrawerVersionText"
+                                       Text="Glory VPN v2.0.0 • Windows"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,0,0,10"/>
+                            <Button x:Name="DrawerSignOutBtn"
+                                    Style="{StaticResource SubtleButton}"
+                                    Foreground="{DynamicResource DangerBrush}"
+                                    BorderBrush="{DynamicResource DangerBrush}"
+                                    Click="SignOut_Click"
+                                    Content="خروج از حساب کاربری"
+                                    Padding="12,10"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

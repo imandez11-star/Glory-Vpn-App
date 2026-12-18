@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -53,8 +52,6 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import com.example.model.AppLanguage
 import com.example.util.GloryJalaliCalendar
 import androidx.compose.material3.AlertDialog
@@ -281,14 +278,6 @@ fun DashboardScreen(
                             isAutoBestActive = uiState.autoBestServer,
                             isTesting = uiState.isTestingAllPings,
                             onClick = onBestServerConnectClick
-                        )
-                    }
-
-                    // 4b. Smart Routing — Bypass Iran Sites & IPs Card
-                    item(key = "bypass_iran_card") {
-                        BypassIranQuickCard(
-                            enabled = uiState.bypassIran,
-                            onToggle = onToggleBypassIran
                         )
                     }
 
@@ -917,79 +906,6 @@ private fun SubscriberSummaryStrip(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun BypassIranQuickCard(
-    enabled: Boolean,
-    onToggle: () -> Unit
-) {
-    val strings = LocalGloryStrings.current
-    val palette = LocalGloryColors.current
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("bypass_iran_card")
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onToggle),
-        shape = RoundedCornerShape(18.dp),
-        color = if (enabled) palette.emeraldContainer.copy(alpha = 0.50f) else palette.card,
-        border = BorderStroke(1.dp, if (enabled) palette.emerald.copy(alpha = 0.55f) else palette.border)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(if (enabled) palette.emerald.copy(alpha = 0.16f) else palette.elevated),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Public,
-                        contentDescription = null,
-                        tint = if (enabled) palette.emerald else palette.textMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = strings.bypassIranTitle,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = strings.bypassIranSubtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Switch(
-                checked = enabled,
-                onCheckedChange = { onToggle() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = palette.onAccent,
-                    checkedTrackColor = palette.emerald
-                )
-            )
         }
     }
 }

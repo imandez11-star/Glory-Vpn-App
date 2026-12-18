@@ -32,8 +32,8 @@ object SubscriptionLinkParser {
         }
 
         val scheme = uri.scheme?.lowercase()
-        val host = uri.host
-        if (scheme != "https" || host.isNullOrBlank()) {
+        val host = uri.host?.lowercase()
+        if (scheme != "https" || host.isNullOrBlank() || isPrivateOrLoopbackHost(host)) {
             return LinkParseResult.Failure(LinkValidationError.INVALID_URL)
         }
 
@@ -57,7 +57,7 @@ object SubscriptionLinkParser {
             else -> ""
         }
 
-        if (token.isBlank()) {
+        if (token.isBlank() || !SAFE_TOKEN_REGEX.matches(token)) {
             return LinkParseResult.Failure(LinkValidationError.NOT_PANEL_SUB_LINK)
         }
 
@@ -257,6 +257,22 @@ object SubscriptionLinkParser {
         } catch (_: Exception) {
             value
         }
+    }
+
+    private val SAFE_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{3,128}$")
+
+    private fun isPrivateOrLoopbackHost(host: String): Boolean {
+        val h = host.trim('[', ']').lowercase()
+        return h == "localhost" ||
+            h == "::1" ||
+            h == "0.0.0.0" ||
+            h.startsWith("127.") ||
+            h.startsWith("10.") ||
+            h.startsWith("192.168.") ||
+            h.startsWith("169.254.") ||
+            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(h) ||
+            h.endsWith(".local") ||
+            h.endsWith(".internal")
     }
 
     private fun stableId(raw: String): String {

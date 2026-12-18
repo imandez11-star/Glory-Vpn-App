@@ -16,4 +16,15 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*.p12
+*.pfx
 .android-preview/
+public/assets/aistudio/
+windows-app/bin/
+windows-app/obj/
+windows-app/dist/
+windows-app/out/
+windows-app/runtime/
+

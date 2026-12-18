@@ -59,7 +59,7 @@ data class GloryUiState(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val authState: AuthState = AuthState.CheckingSession,
     val destination: DashboardDestination = DashboardDestination.HOME,
-    val loginLinkInput: String = "https://sub.spotacc.ir/sub/2doD12KKCGOttprf",
+    val loginLinkInput: String = "",
     val subscription: SubscriptionInfo? = null,
     val servers: List<ServerNode> = emptyList(),
     val selectedServerId: String? = null,
@@ -952,17 +952,26 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     preferencesStore.savePendingTraffic(st.pendingTrafficTxBytes, st.pendingTrafficRxBytes)
                 }
 
-                // Auto-sync usage batch every 60s or when >= 5MB accumulated
-                if (pendingTotal >= 64L * 1024L && (now - lastUsageSyncMs >= 60_000L || pendingTotal >= 5L * 1024L * 1024L)) {
+                // Cloudflare Free KV-friendly batching (1,000 KV writes/day limit)
+                val sub = st.subscription
+                val isUnlimited = sub?.isUnlimitedQuota ?: true
+                val minIntervalMs = if (isUnlimited) 30L * 60_000L else 15L * 60_000L
+                val minPeriodicBytes = if (isUnlimited) 20L * 1024L * 1024L else 5L * 1024L * 1024L
+                val burstBytes = if (isUnlimited) 250L * 1024L * 1024L else 100L * 1024L * 1024L
+                val minBurstCooldownMs = if (isUnlimited) 120_000L else 60_000L
+
+                val shouldPeriodicSync = pendingTotal >= minPeriodicBytes && (now - lastUsageSyncMs >= minIntervalMs)
+                val shouldBurstSync = pendingTotal >= burstBytes && (now - lastUsageSyncMs >= minBurstCooldownMs)
+                if (shouldPeriodicSync || shouldBurstSync) {
                     syncPendingTrafficToPanel(force = false)
                 }
 
                 // Local quota enforcement if panel provided a finite totalGB limit
-                val sub = st.subscription
                 if (sub != null && !sub.isUnlimitedQuota && st.effectiveUsedBytes >= sub.totalBytes) {
                     val msg = stringsFor(st.language).quotaExceededMessage
                     appendLog("QUOTA", "Local quota limit reached -> disconnecting", LogLevel.ERROR)
                     stopVpnService()
+                    syncPendingTrafficToPanel(force = true, bypassMinThreshold = true)
                     _uiState.update { it.copy(bannerMessage = msg, isBannerError = true) }
                     break
                 }
@@ -972,12 +981,17 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun syncPendingTrafficToPanel(force: Boolean) {
+    private fun syncPendingTrafficToPanel(force: Boolean, bypassMinThreshold: Boolean = false) {
         val state = _uiState.value
         val sub = state.subscription ?: return
         val tx = state.pendingTrafficTxBytes
         val rx = state.pendingTrafficRxBytes
-        if (tx + rx <= 0L || isSyncingUsage) return
+        val minBytes = when {
+            bypassMinThreshold -> 1L
+            force -> 1L * 1024L * 1024L
+            else -> 5L * 1024L * 1024L
+        }
+        if (tx + rx < minBytes || isSyncingUsage) return
 
         val now = System.currentTimeMillis()
         if (!force && now < usageEndpointBackoffUntilMs) return
