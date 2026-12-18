@@ -88,6 +88,7 @@ class GloryScreensRenderTest {
                     onToggleLanguage = {},
                     onToggleTheme = {},
                     onNavigate = {},
+                    onCheckUpdates = {},
                     onCopySubLink = {},
                     onDismissBanner = {},
                     onLogoutConfirmed = {}
@@ -98,6 +99,32 @@ class GloryScreensRenderTest {
         composeRule.onNodeWithTag("open_drawer_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("drawer_subscriber_card").assertExists()
+        composeRule.onNodeWithTag("drawer_check_updates").assertExists()
+    }
+
+    @Test
+    fun `server extras url validation and version comparison work safely`() {
+        org.junit.Assert.assertTrue(
+            com.example.util.GloryServerExtras.isSafeHttpsPublicUrl("https://github.com/glory/releases/download/v2.1.0/app.apk")
+        )
+        org.junit.Assert.assertFalse(
+            com.example.util.GloryServerExtras.isSafeHttpsPublicUrl("http://example.com/app.apk")
+        )
+        org.junit.Assert.assertFalse(
+            com.example.util.GloryServerExtras.isSafeHttpsPublicUrl("https://127.0.0.1/app.apk")
+        )
+        org.junit.Assert.assertFalse(
+            com.example.util.GloryServerExtras.isSafeHttpsPublicUrl("https://192.168.1.5/app.apk")
+        )
+        org.junit.Assert.assertTrue(
+            com.example.util.GloryServerExtras.isNewerVersion("2.1.0", 3, "2.0.0", 2)
+        )
+        org.junit.Assert.assertFalse(
+            com.example.util.GloryServerExtras.isNewerVersion("2.0.0", 2, "2.0.0", 2)
+        )
+        org.junit.Assert.assertTrue(
+            com.example.util.GloryServerExtras.isNewerVersion("2.0.1", 0, "2.0.0", 0)
+        )
     }
 
     @Test

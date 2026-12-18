@@ -5,25 +5,36 @@ import com.example.model.ServerNode
 import com.example.model.SubscriptionInfo
 import com.example.model.SubscriptionLinkParts
 import com.example.model.UsageReportResponse
+import com.example.util.AppMetaResult
+import com.example.util.AppUpdateInfo
 import com.example.util.GloryJalaliCalendar
+import com.example.util.GloryServerExtras
+import com.example.util.PresenceStatus
+import com.example.util.ServerAnnouncementInfo
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 sealed interface VerificationResult {
     data class Valid(
         val subscription: SubscriptionInfo,
         val nodes: List<ServerNode>,
-        val rawNodesPayload: String
+        val rawNodesPayload: String,
+        val embeddedUpdate: AppUpdateInfo? = null,
+        val embeddedAnnouncement: ServerAnnouncementInfo? = null
     ) : VerificationResult
 
     data class Rejected(val reason: String) : VerificationResult
@@ -75,9 +86,15 @@ class GloryRepository {
             }
 
             val checkResponse: AppCheckResponse
+            var rawCheckJson: JSONObject? = null
             try {
                 okHttpClient.newCall(checkRequest).execute().use { response ->
                     val bodyStr = response.body?.string().orEmpty()
+                    rawCheckJson = try {
+                        if (bodyStr.isNotBlank()) JSONObject(bodyStr) else null
+                    } catch (_: Exception) {
+                        null
+                    }
                     val parsed = try {
                         if (bodyStr.isNotBlank()) checkAdapter.fromJson(bodyStr) else null
                     } catch (_: Exception) {
@@ -163,6 +180,7 @@ class GloryRepository {
 
             val resolvedUsedBytes = maxOf(checkResponse.usedBytes ?: 0L, headerUsedBytes ?: 0L)
 
+            val maxDevices = rawCheckJson?.optInt("maxDevices", 0)?.coerceAtLeast(0) ?: 0
             val info = SubscriptionInfo(
                 username = resolvedName,
                 daysLeft = checkResponse.daysLeft ?: 0,
@@ -173,13 +191,16 @@ class GloryRepository {
                 panelOrigin = parts.origin,
                 token = parts.token,
                 brandName = brandName,
+                maxDevices = maxDevices,
                 lastSyncedAt = System.currentTimeMillis()
             )
 
             VerificationResult.Valid(
                 subscription = info,
                 nodes = nodes,
-                rawNodesPayload = rawSubBody
+                rawNodesPayload = rawSubBody,
+                embeddedUpdate = GloryServerExtras.parseAppUpdate(rawCheckJson),
+                embeddedAnnouncement = GloryServerExtras.parseAnnouncement(rawCheckJson)
             )
         }
 
@@ -256,6 +277,182 @@ class GloryRepository {
             }
         } catch (e: Exception) {
             UsageSyncResult.NetworkError(e.localizedMessage ?: "Connection failed")
+        }
+    }
+
+    /**
+     * Reports real-time device online/heartbeat/offline presence for concurrent user/device limit
+     * and client IP visibility on the panel: POST {panelOrigin}/api/app/presence/{token}.
+     */
+    suspend fun reportPresence(
+        panelOrigin: String,
+        token: String,
+        action: String,
+        deviceId: String,
+        deviceName: String,
+        appVersion: String,
+        vpnConnected: Boolean
+    ): PresenceStatus? = withContext(Dispatchers.IO) {
+        val url = "$panelOrigin/api/app/presence/$token"
+        val payload = JSONObject().apply {
+            put("action", action)
+            put("deviceId", deviceId)
+            put("deviceName", deviceName)
+            put("platform", "android")
+            put("appVersion", appVersion)
+            put("vpnConnected", vpnConnected)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .post(payload.toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("User-Agent", "GloryVPN-Android/$appVersion")
+                .build()
+        } catch (_: Exception) {
+            return@withContext null
+        }
+
+        try {
+            okHttpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 404 || resp.code == 405 || resp.code == 501) {
+                    return@withContext PresenceStatus(endpointNotEnabled = true)
+                }
+                val body = resp.body?.string().orEmpty()
+                val json = try {
+                    if (body.isNotBlank()) JSONObject(body) else null
+                } catch (_: Exception) {
+                    null
+                }
+                if (resp.code == 403 || resp.code == 429) {
+                    if (json != null) {
+                        return@withContext GloryServerExtras.parsePresenceResponse(json).copy(allowed = false)
+                    }
+                    return@withContext PresenceStatus(
+                        allowed = false,
+                        status = "limit_exceeded",
+                        reason = "تعداد دستگاه‌های مجاز این اشتراک تکمیل شده است."
+                    )
+                }
+                if (!resp.isSuccessful || json == null) return@withContext null
+                GloryServerExtras.parsePresenceResponse(json)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Fetches app metadata (latest Android update + one-time broadcast announcement) from:
+     * GET {panelOrigin}/api/app/meta?platform=android&version=...&versionCode=...&token=...
+     */
+    suspend fun fetchAppMeta(
+        panelOrigin: String,
+        token: String,
+        appVersion: String,
+        versionCode: Int
+    ): AppMetaResult = withContext(Dispatchers.IO) {
+        val qVer = URLEncoder.encode(appVersion, "UTF-8")
+        val qTok = URLEncoder.encode(token, "UTF-8")
+        val url = "$panelOrigin/api/app/meta?platform=android&version=$qVer&versionCode=$versionCode&token=$qTok"
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .get()
+                .header("Accept", "application/json")
+                .header("User-Agent", "GloryVPN-Android/$appVersion")
+                .build()
+        } catch (e: Exception) {
+            return@withContext AppMetaResult(errorMessage = e.localizedMessage ?: "Invalid URL")
+        }
+
+        try {
+            okHttpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 404 || resp.code == 405 || resp.code == 501) {
+                    return@withContext AppMetaResult(endpointNotEnabled = true)
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext AppMetaResult(errorMessage = "HTTP ${resp.code}")
+                }
+                val body = resp.body?.string().orEmpty()
+                val json = try {
+                    if (body.isNotBlank()) JSONObject(body) else null
+                } catch (_: Exception) {
+                    null
+                } ?: return@withContext AppMetaResult()
+                AppMetaResult(
+                    update = GloryServerExtras.parseAppUpdate(json),
+                    announcement = GloryServerExtras.parseAnnouncement(json)
+                )
+            }
+        } catch (e: Exception) {
+            AppMetaResult(errorMessage = e.localizedMessage ?: "Connection failed")
+        }
+    }
+
+    /**
+     * Downloads an HTTPS update package into [destFile] with live progress reporting.
+     */
+    suspend fun downloadUpdateFile(
+        url: String,
+        destFile: File,
+        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        if (!GloryServerExtras.isSafeHttpsPublicUrl(url)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid or insecure download URL"))
+        }
+        try {
+            destFile.parentFile?.mkdirs()
+            val downloadClient = okHttpClient.newBuilder()
+                .readTimeout(60, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .get()
+                .header("User-Agent", "GloryVPN-Android-Updater/2.0")
+                .build()
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("HTTP ${resp.code}"))
+                }
+                val body = resp.body ?: return@withContext Result.failure(IllegalStateException("Empty download body"))
+                val totalBytes = body.contentLength()
+                var downloaded = 0L
+                val buffer = ByteArray(16 * 1024)
+                var lastReportedPct = -1
+                body.byteStream().use { input ->
+                    destFile.outputStream().use { output ->
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val pct = if (totalBytes > 0L) {
+                                ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            } else {
+                                -1
+                            }
+                            if (pct != lastReportedPct || totalBytes <= 0L) {
+                                lastReportedPct = pct
+                                onProgress(pct, downloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(100, downloaded, if (totalBytes > 0L) totalBytes else downloaded)
+                Result.success(destFile)
+            }
+        } catch (e: Exception) {
+            try {
+                if (destFile.exists()) destFile.delete()
+            } catch (_: Throwable) {
+            }
+            Result.failure(e)
         }
     }
 

@@ -34,8 +34,10 @@ import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +73,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalGloryColors
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.util.GloryJalaliCalendar
+import com.example.util.PresenceStatus
 import java.util.Locale
 
 @Composable
@@ -83,10 +86,13 @@ fun GloryDrawerContent(
     splitConfig: SplitTunnelConfig,
     hasLogErrors: Boolean,
     appVersionText: String,
+    presenceStatus: PresenceStatus?,
+    isCheckingUpdates: Boolean,
     onCopySubLink: () -> Unit,
     onToggleBypassIran: () -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenLogs: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleLanguage: () -> Unit,
     onRequestLogout: () -> Unit
@@ -295,6 +301,32 @@ fun GloryDrawerContent(
                             strokeCap = StrokeCap.Round
                         )
                     }
+
+                    val maxDev = presenceStatus?.maxDevices?.takeIf { it > 0 } ?: subscription.maxDevices
+                    val onlineCnt = presenceStatus?.onlineCount ?: 0
+                    val clientIp = presenceStatus?.clientIp.orEmpty()
+                    if (maxDev > 0 || onlineCnt > 0 || clientIp.isNotBlank()) {
+                        HorizontalDivider(color = palette.border)
+                        if (maxDev > 0 || onlineCnt > 0) {
+                            val devText = if (maxDev > 0) "$onlineCnt / $maxDev" else "$onlineCnt"
+                            DrawerStatRow(
+                                icon = Icons.Rounded.Devices,
+                                iconTint = if (presenceStatus?.allowed == false) palette.crimson else palette.accent,
+                                label = strings.onlineDevicesLabel,
+                                value = if (isPersian) GloryJalaliCalendar.toPersianDigits(devText) else devText,
+                                valueColor = if (presenceStatus?.allowed == false) palette.crimson else palette.textPrimary
+                            )
+                        }
+                        if (clientIp.isNotBlank()) {
+                            DrawerStatRow(
+                                icon = Icons.Outlined.Public,
+                                iconTint = palette.emerald,
+                                label = strings.clientIpLabel,
+                                value = clientIp,
+                                valueColor = palette.accent
+                            )
+                        }
+                    }
                 }
             }
 
@@ -382,6 +414,14 @@ fun GloryDrawerContent(
                 badgeBg = palette.crimsonContainer,
                 testTag = "drawer_logs",
                 onClick = onOpenLogs
+            )
+
+            DrawerActionItem(
+                icon = Icons.Rounded.SystemUpdate,
+                iconTint = palette.emerald,
+                title = if (isCheckingUpdates) strings.checkingUpdatesLabel else strings.checkUpdatesAction,
+                testTag = "drawer_check_updates",
+                onClick = onCheckUpdates
             )
 
             HorizontalDivider(color = palette.border)

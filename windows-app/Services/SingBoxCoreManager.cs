@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -19,8 +20,12 @@ public sealed class SingBoxCoreManager : IDisposable
     private readonly string _coreDir;
     private readonly string _runtimeDir;
     private readonly HttpClient _clashHttp;
+    private readonly object _procLock = new();
+
     private Process? _process;
+    private volatile bool _intentionalStop;
     private int _clashPort = 19090;
+    private int _mixedPort = 10808;
     private string _clashSecret = string.Empty;
     private long _lastObservedProxyUpload = -1;
     private long _lastObservedProxyDownload = -1;
@@ -28,7 +33,17 @@ public sealed class SingBoxCoreManager : IDisposable
     public event Action<string, LogLevel>? LogReceived;
     public event Action<string?>? CoreExited;
 
-    public bool IsRunning => _process != null && !_process.HasExited;
+    public bool IsRunning
+    {
+        get
+        {
+            lock (_procLock)
+            {
+                try { return _process != null && !_process.HasExited; }
+                catch { return false; }
+            }
+        }
+    }
 
     public SingBoxCoreManager(string dataDir)
     {
@@ -69,7 +84,8 @@ public sealed class SingBoxCoreManager : IDisposable
         IEnumerable<string> splitProcesses,
         bool discordVoiceBoost)
     {
-        Stop();
+        // Stop cleanly on background thread first (never deadlocks UI thread!)
+        await StopAsync();
 
         if (!IsCoreBinaryAvailable(out var missing))
         {
@@ -79,13 +95,16 @@ public sealed class SingBoxCoreManager : IDisposable
 
         try
         {
-            // Kill any stale sing-box left from a previous crash so Wintun adapter frees cleanly
-            KillStaleSingBoxProcesses();
+            await Task.Run(KillStaleSingBoxProcesses);
+            // Allow Windows Wintun adapter handle to release completely before recreating GloryTUN
+            await Task.Delay(250);
 
             _clashPort = 19090 + Random.Shared.Next(0, 400);
+            _mixedPort = 10808;
             _clashSecret = Guid.NewGuid().ToString("N");
             _lastObservedProxyUpload = -1;
             _lastObservedProxyDownload = -1;
+            _intentionalStop = false;
 
             var configJson = SingBoxConfigBuilder.BuildJson(
                 node: node,
@@ -95,13 +114,23 @@ public sealed class SingBoxCoreManager : IDisposable
                 selectedProcesses: splitProcesses,
                 discordVoiceBoost: discordVoiceBoost,
                 clashApiPort: _clashPort,
-                clashApiSecret: _clashSecret
+                clashApiSecret: _clashSecret,
+                mixedProxyPort: _mixedPort
             );
 
             var configPath = Path.Combine(_runtimeDir, "active_config.json");
             await File.WriteAllTextAsync(configPath, configJson);
 
             var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
+
+            // Pre-flight config check so invalid server params produce an exact error log
+            var (checkOk, checkErr) = await RunConfigCheckAsync(singBoxExe, configPath);
+            if (!checkOk)
+            {
+                LogReceived?.Invoke($"Config validation failed: {checkErr}", LogLevel.Error);
+                return (false, $"تنظیمات این سرور معتبر نیست: {checkErr}");
+            }
+
             var psi = new ProcessStartInfo
             {
                 FileName = singBoxExe,
@@ -134,24 +163,30 @@ public sealed class SingBoxCoreManager : IDisposable
             };
             proc.Exited += (_, _) =>
             {
-                var exitCode = -1;
+                if (_intentionalStop) return;
+                int exitCode = -1;
                 try { exitCode = proc.ExitCode; } catch { }
                 CoreExited?.Invoke(exitCode == 0 ? null : $"هسته VPN با کد {exitCode} متوقف شد.");
             };
 
             if (!proc.Start())
             {
+                proc.Dispose();
                 return (false, "اجرای هسته sing-box ناموفق بود.");
+            }
+
+            lock (_procLock)
+            {
+                _process = proc;
             }
 
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
-            _process = proc;
 
-            // Wait up to 4 seconds for Clash API to confirm sing-box TUN booted cleanly
-            for (var i = 0; i < 16; i++)
+            // Wait up to 4.5s for Clash API to confirm Wintun TUN booted cleanly
+            for (var i = 0; i < 18; i++)
             {
-                if (proc.HasExited)
+                if (!IsRunning)
                 {
                     return (false, "هسته VPN بلافاصله بسته شد. بخش لاگ را بررسی کنید.");
                 }
@@ -163,7 +198,7 @@ public sealed class SingBoxCoreManager : IDisposable
                 await Task.Delay(250);
             }
 
-            if (proc.HasExited)
+            if (!IsRunning)
             {
                 return (false, "هسته VPN هنگام راه‌اندازی متوقف شد.");
             }
@@ -173,39 +208,83 @@ public sealed class SingBoxCoreManager : IDisposable
         }
         catch (Exception ex)
         {
-            Stop();
+            await StopAsync();
             LogReceived?.Invoke($"Start error: {ex.Message}", LogLevel.Error);
             return (false, ex.Message);
         }
     }
 
-    public void Stop()
+    /// <summary>
+    /// Non-blocking, deadlock-free core termination safe to invoke from UI thread.
+    /// </summary>
+    public Task StopAsync()
     {
-        try
+        return Task.Run(StopSyncInternal);
+    }
+
+    public void StopImmediateForExit()
+    {
+        StopSyncInternal();
+    }
+
+    private void StopSyncInternal()
+    {
+        _intentionalStop = true;
+        Process? toKill;
+        lock (_procLock)
         {
-            if (_process != null)
-            {
-                if (!_process.HasExited)
-                {
-                    _process.Kill(entireProcessTree: true);
-                    _process.WaitForExit(2000);
-                }
-                _process.Dispose();
-                _process = null;
-            }
-        }
-        catch
-        {
+            toKill = _process;
             _process = null;
         }
+
+        if (toKill != null)
+        {
+            try
+            {
+                toKill.EnableRaisingEvents = false;
+                if (!toKill.HasExited)
+                {
+                    toKill.Kill(entireProcessTree: true);
+                    toKill.WaitForExit(2000);
+                }
+            }
+            catch { }
+            finally
+            {
+                try { toKill.Dispose(); } catch { }
+            }
+        }
+
         _lastObservedProxyUpload = -1;
         _lastObservedProxyDownload = -1;
     }
 
     /// <summary>
-    /// Reads exact cumulative upload/download bytes from sing-box Clash API (`/connections`).
-    /// Measures total tunnel traffic accurately with zero dependency on Windows interface indices.
+    /// Measures real end-to-end HTTP delay through the active proxy outbound (`127.0.0.1:10808`).
+    /// Returns latency in milliseconds, or -1 if the remote server is not passing traffic.
     /// </summary>
+    public async Task<int> TestRealTunnelDelayAsync(CancellationToken ct = default)
+    {
+        if (!IsRunning) return -1;
+        try
+        {
+            using var handler = new HttpClientHandler
+            {
+                Proxy = new WebProxy($"http://127.0.0.1:{_mixedPort}"),
+                UseProxy = true
+            };
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
+            var sw = Stopwatch.StartNew();
+            using var resp = await client.GetAsync("https://www.gstatic.com/generate_204", ct);
+            sw.Stop();
+            return resp.IsSuccessStatusCode ? (int)Math.Max(1, sw.ElapsedMilliseconds) : -1;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
     public async Task<LiveTrafficSample> SampleTrafficAsync()
     {
         if (!IsRunning) return new LiveTrafficSample(0, 0, 0, 0);
@@ -242,6 +321,31 @@ public sealed class SingBoxCoreManager : IDisposable
         }
     }
 
+    private static async Task<(bool Ok, string Error)> RunConfigCheckAsync(string singBoxExe, string configPath)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = singBoxExe,
+                Arguments = $"check -c \"{configPath}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var p = Process.Start(psi);
+            if (p == null) return (true, string.Empty);
+            var stderr = await p.StandardError.ReadToEndAsync();
+            await p.WaitForExitAsync();
+            return p.ExitCode == 0 ? (true, string.Empty) : (false, stderr.Trim());
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
     private async Task<bool> ProbeClashApiAsync()
     {
         try
@@ -270,6 +374,7 @@ public sealed class SingBoxCoreManager : IDisposable
                     if (string.Equals(path, expectedPath, StringComparison.OrdinalIgnoreCase))
                     {
                         p.Kill(entireProcessTree: true);
+                        p.WaitForExit(1500);
                     }
                 }
                 catch { }
@@ -281,7 +386,7 @@ public sealed class SingBoxCoreManager : IDisposable
 
     public void Dispose()
     {
-        Stop();
+        StopSyncInternal();
         _clashHttp.Dispose();
     }
 }

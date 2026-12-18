@@ -341,5 +341,37 @@ object GloryIcons {
             }
         }
     }
+
+    val Download: ImageVector by lazy {
+        icon("Download") {
+            path(stroke = strokeFill, strokeLineWidth = 2.1f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3f); lineTo(12f, 15f)
+                moveTo(7.5f, 10.5f); lineTo(12f, 15f); lineTo(16.5f, 10.5f)
+                moveTo(4f, 19f); lineTo(20f, 19f)
+            }
+        }
+    }
+
+    val Bell: ImageVector by lazy {
+        icon("Bell") {
+            path(stroke = strokeFill, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(6f, 16f); lineTo(18f, 16f)
+                moveTo(7f, 16f); lineTo(7f, 10f)
+                arcTo(5f, 5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17f, 10f)
+                lineTo(17f, 16f)
+                moveTo(10f, 19f); quadTo(12f, 21f, 14f, 19f)
+            }
+        }
+    }
+
+    val Devices: ImageVector by lazy {
+        icon("Devices") {
+            path(stroke = strokeFill, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(3f, 6f); lineTo(16f, 6f); lineTo(16f, 15f); lineTo(3f, 15f); close()
+                moveTo(2f, 18f); lineTo(12f, 18f)
+                moveTo(15f, 10f); lineTo(21f, 10f); lineTo(21f, 19f); lineTo(15f, 19f); close()
+            }
+        }
+    }
 }
 

@@ -37,6 +37,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -80,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.R
 import kotlinx.coroutines.Dispatchers
@@ -104,10 +107,13 @@ fun GloryProductionDrawer(
     splitEnabled: Boolean,
     splitCount: Int,
     hasLogErrors: Boolean,
+    presence: GloryPresenceResult?,
+    isCheckingUpdates: Boolean,
     onCopySubLink: () -> Unit,
     onToggleBypassIran: (Boolean) -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenLogs: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onOpenCoreSettings: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleLanguage: () -> Unit,
@@ -301,6 +307,30 @@ fun GloryProductionDrawer(
                             valueColor = palette.textMuted
                         )
                     }
+
+                    val maxDev = presence?.maxDevices?.takeIf { it > 0 } ?: sub.maxDevices
+                    val onlineCnt = presence?.onlineCount ?: 0
+                    val clientIp = presence?.clientIp.orEmpty()
+                    if (maxDev > 0 || onlineCnt > 0 || clientIp.isNotBlank()) {
+                        HorizontalDivider(color = palette.border)
+                        if (maxDev > 0 || onlineCnt > 0) {
+                            val devText = if (maxDev > 0) "$onlineCnt / $maxDev" else "$onlineCnt"
+                            DrawerInfoRow(
+                                label = if (isPersian) "دستگاه‌های آنلاین" else "Online Devices",
+                                value = if (isPersian) GloryJalali.toPersianDigits(devText) else devText,
+                                valueColor = if (presence?.allowed == false) palette.crimson else palette.accent,
+                                mono = true
+                            )
+                        }
+                        if (clientIp.isNotBlank()) {
+                            DrawerInfoRow(
+                                label = if (isPersian) "آی‌پی اتصال" else "Client IP",
+                                value = clientIp,
+                                valueColor = palette.emerald,
+                                mono = true
+                            )
+                        }
+                    }
                 }
             }
 
@@ -385,6 +415,18 @@ fun GloryProductionDrawer(
                 badgeColor = palette.crimson,
                 badgeBg = palette.crimsonContainer,
                 onClick = onOpenLogs
+            )
+
+            // Check for Updates
+            ProdDrawerItem(
+                icon = GloryIcons.Download,
+                iconTint = palette.emerald,
+                title = if (isCheckingUpdates) {
+                    if (isPersian) "در حال بررسی بروزرسانی..." else "Checking updates..."
+                } else {
+                    if (isPersian) "بررسی بروزرسانی جدید" else "Check for Updates"
+                },
+                onClick = onCheckUpdates
             )
 
             // Core Settings (v2rayNG native SettingsActivity)
@@ -1264,4 +1306,341 @@ private fun drawableToBitmap(drawable: Drawable): ImageBitmap? {
     } catch (_: Throwable) {
         null
     }
+}
+
+@Composable
+fun GloryProductionUpdateDialog(
+    isPersian: Boolean,
+    update: GloryAppUpdate,
+    isDownloading: Boolean,
+    progressPercent: Int,
+    progressDetail: String?,
+    errorMessage: String?,
+    hasDownloadedApk: Boolean,
+    onStartDownload: () -> Unit,
+    onInstallApk: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    AlertDialog(
+        onDismissRequest = { if (!update.force && !isDownloading) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !update.force && !isDownloading,
+            dismissOnClickOutside = !update.force && !isDownloading
+        ),
+        containerColor = palette.card,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textMuted,
+        icon = {
+            Icon(
+                imageVector = GloryIcons.Download,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(30.dp)
+            )
+        },
+        title = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (isPersian) "نسخه جدید Glory VPN منتشر شد" else "New Glory VPN Update Available",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = palette.textPrimary
+                )
+                Spacer(modifier = Modifier.height(5.dp))
+                Surface(shape = RoundedCornerShape(8.dp), color = palette.accentContainer) {
+                    Text(
+                        text = "v${update.version}",
+                        fontFamily = GloryMonoFont,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (update.changelog.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.elevated,
+                        border = BorderStroke(1.dp, palette.border)
+                    ) {
+                        Text(
+                            text = update.changelog,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+                if (update.force) {
+                    Text(
+                        text = if (isPersian) "این بروزرسانی ضروری است و برای ادامه اتصال باید نصب شود."
+                        else "This update is mandatory to continue using Glory VPN.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.amber
+                    )
+                }
+                if (isDownloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = progressDetail ?: if (isPersian) "در حال دانلود فایل نصب..." else "Downloading update APK...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent
+                        )
+                        if (progressPercent in 0..100) {
+                            LinearProgressIndicator(
+                                progress = { progressPercent / 100f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = palette.accent,
+                                trackColor = palette.elevated,
+                                strokeCap = StrokeCap.Round
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = palette.accent,
+                                trackColor = palette.elevated
+                            )
+                        }
+                    }
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.crimson
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (hasDownloadedApk) onInstallApk() else onStartDownload() },
+                enabled = !isDownloading,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+            ) {
+                Text(
+                    text = if (hasDownloadedApk) {
+                        if (isPersian) "نصب نسخه جدید" else "Install Update"
+                    } else {
+                        if (isPersian) "دانلود و نصب آپدیت" else "Download & Install"
+                    }
+                )
+            }
+        },
+        dismissButton = {
+            if (!update.force && !isDownloading) {
+                TextButton(onClick = onDismiss) {
+                    Text(if (isPersian) "بعداً" else "Later", color = palette.textMuted)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun GloryProductionAnnouncementDialog(
+    isPersian: Boolean,
+    announcement: GloryAnnouncement,
+    onOpenActionUrl: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textMuted,
+        icon = {
+            Icon(
+                imageVector = GloryIcons.Bell,
+                contentDescription = null,
+                tint = palette.emerald,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = announcement.title.ifBlank { if (isPersian) "پیام مدیریت Glory VPN" else "Server Message" },
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.textPrimary
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = announcement.body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.emerald, contentColor = Color.White)
+            ) {
+                Text(if (isPersian) "متوجه شدم" else "Got it")
+            }
+        },
+        dismissButton = {
+            val actionUrl = announcement.actionUrl
+            val actionLabel = announcement.actionLabel
+            if (!actionUrl.isNullOrBlank() && !actionLabel.isNullOrBlank()) {
+                OutlinedButton(
+                    onClick = {
+                        onOpenActionUrl(actionUrl)
+                        onDismiss()
+                    }
+                ) {
+                    Text(actionLabel, color = palette.accent)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun GloryProductionDeviceLimitDialog(
+    isPersian: Boolean,
+    presence: GloryPresenceResult,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGloryPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textMuted,
+        icon = {
+            Icon(
+                imageVector = GloryIcons.Devices,
+                contentDescription = null,
+                tint = palette.crimson,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = if (isPersian) "محدودیت تعداد کاربر همزمان" else "Concurrent Device Limit",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = palette.crimson
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = presence.reason ?: if (isPersian) {
+                        "تعداد دستگاه‌های فعال روی این اشتراک به حداکثر مجاز رسیده است. ابتدا یکی از دستگاه‌های دیگر را ببندید و دوباره تلاش کنید."
+                    } else {
+                        "Maximum concurrent devices are currently online on this subscription. Close another device and retry."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+                if (presence.maxDevices > 0) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = palette.crimsonContainer) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isPersian) "دستگاه‌های آنلاین" else "Online Devices",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.crimson
+                            )
+                            Text(
+                                text = "${presence.onlineCount} / ${presence.maxDevices}",
+                                fontFamily = GloryMonoFont,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.crimson
+                            )
+                        }
+                    }
+                }
+                if (presence.activeDevices.isNotEmpty()) {
+                    Text(
+                        text = if (isPersian) "دستگاه‌های فعال فعلی:" else "Currently active devices:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textMuted
+                    )
+                    presence.activeDevices.forEach { dev ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.elevated,
+                            border = BorderStroke(1.dp, palette.border)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dev.deviceName,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = dev.platform.uppercase(Locale.US),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textMuted
+                                    )
+                                }
+                                if (dev.ip.isNotBlank()) {
+                                    Text(
+                                        text = dev.ip,
+                                        fontFamily = GloryMonoFont,
+                                        fontSize = 11.sp,
+                                        color = palette.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
+            ) {
+                Text(if (isPersian) "تلاش مجدد" else "Retry")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (isPersian) "بستن" else "Close", color = palette.textMuted)
+            }
+        }
+    )
 }

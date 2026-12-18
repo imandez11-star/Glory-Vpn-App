@@ -730,6 +730,7 @@
                                 </Grid>
                                 <TextBlock x:Name="DrawerExpireText" Text="انقضا: --" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,2"/>
                                 <TextBlock x:Name="DrawerQuotaText" Text="حجم: --" FontSize="12" Foreground="{DynamicResource EmeraldBrush}" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="DrawerPresenceText" Text="" FontSize="11.5" Foreground="{DynamicResource AccentHoverBrush}" Margin="0,4,0,0" Visibility="Collapsed"/>
                             </StackPanel>
                         </Border>
 
@@ -805,6 +806,12 @@
 
                         <!-- Drawer Footer: Version + Sign Out -->
                         <StackPanel Grid.Row="2" Margin="0,12,0,0">
+                            <Button x:Name="DrawerCheckUpdateBtn"
+                                    Style="{StaticResource SubtleButton}"
+                                    Click="CheckUpdateManual_Click"
+                                    Content="⬇  بررسی آپدیت جدید"
+                                    Padding="12,9"
+                                    Margin="0,0,0,8"/>
                             <TextBlock x:Name="DrawerVersionText"
                                        Text="Glory VPN v2.0.0 • Windows"
                                        FontSize="11.5"
@@ -820,6 +827,103 @@
                                     Padding="12,10"/>
                         </StackPanel>
                     </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ==================== MODAL 1: IN-APP UPDATE DOWNLOADER ==================== -->
+            <Grid x:Name="UpdateModalOverlay" Visibility="Collapsed">
+                <Border Background="#AA000000"/>
+                <Border Width="450"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{DynamicResource CardBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}"
+                        BorderThickness="1.2"
+                        CornerRadius="20"
+                        Padding="24">
+                    <StackPanel>
+                        <TextBlock x:Name="UpdateModalTitle" Text="🚀 نسخه جدید Glory VPN آماده است!" FontSize="17" FontWeight="Bold" Margin="0,0,0,6"/>
+                        <TextBlock x:Name="UpdateModalVersion" Text="v2.1.0" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource EmeraldBrush}" Margin="0,0,0,10"/>
+                        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="12" Padding="12" Margin="0,0,0,14">
+                            <TextBlock x:Name="UpdateModalChangelog" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        </Border>
+                        <StackPanel x:Name="UpdateProgressPanel" Visibility="Collapsed" Margin="0,0,0,14">
+                            <Grid Margin="0,0,0,6">
+                                <TextBlock x:Name="UpdateProgressStatus" Text="در حال دانلود..." FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Left"/>
+                                <TextBlock x:Name="UpdateProgressPercent" Text="0%" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentHoverBrush}" HorizontalAlignment="Right"/>
+                            </Grid>
+                            <ProgressBar x:Name="UpdateProgressBar" Height="8" Minimum="0" Maximum="100" Value="0"
+                                         Foreground="{DynamicResource EmeraldBrush}" Background="{DynamicResource ElevatedBrush}" BorderThickness="0"/>
+                        </StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="UpdateLaterBtn" Grid.Column="0" Style="{StaticResource SubtleButton}" Click="DismissUpdateModal_Click" Content="بعداً"/>
+                            <Button x:Name="UpdateDownloadBtn" Grid.Column="2" Style="{StaticResource PrimaryButton}" Click="StartInAppUpdate_Click" Content="دانلود و نصب"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- ==================== MODAL 2: ONE-TIME SERVER ANNOUNCEMENT ==================== -->
+            <Grid x:Name="AnnouncementModalOverlay" Visibility="Collapsed">
+                <Border Background="#AA000000"/>
+                <Border Width="440"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{DynamicResource CardBrush}"
+                        BorderBrush="{DynamicResource EmeraldBrush}"
+                        BorderThickness="1.2"
+                        CornerRadius="20"
+                        Padding="24">
+                    <StackPanel>
+                        <TextBlock x:Name="AnnounceModalTitle" Text="📢 اطلاعیه جدید" FontSize="17" FontWeight="Bold" Margin="0,0,0,10"/>
+                        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="12" Padding="14" Margin="0,0,0,16">
+                            <TextBlock x:Name="AnnounceModalBody" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                        </Border>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="AnnounceActionBtn" Grid.Column="0" Style="{StaticResource SubtleButton}" Click="AnnouncementAction_Click" Content="باز کردن لینک" Visibility="Collapsed"/>
+                            <Button x:Name="AnnounceOkBtn" Grid.Column="2" Style="{StaticResource PrimaryButton}" Click="DismissAnnouncement_Click" Content="متوجه شدم"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- ==================== MODAL 3: DEVICE LIMIT EXCEEDED ==================== -->
+            <Grid x:Name="DeviceLimitModalOverlay" Visibility="Collapsed">
+                <Border Background="#BB000000"/>
+                <Border Width="450"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Background="{DynamicResource CardBrush}"
+                        BorderBrush="{DynamicResource DangerBrush}"
+                        BorderThickness="1.2"
+                        CornerRadius="20"
+                        Padding="24">
+                    <StackPanel>
+                        <TextBlock x:Name="DeviceLimitTitle" Text="⛔ محدودیت تعداد کاربر همزمان" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource DangerBrush}" Margin="0,0,0,8"/>
+                        <TextBlock x:Name="DeviceLimitReason" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,12"/>
+                        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="12" Padding="12" Margin="0,0,0,16">
+                            <TextBlock x:Name="DeviceLimitListText" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                        </Border>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="DeviceLimitCloseBtn" Grid.Column="0" Style="{StaticResource SubtleButton}" Click="DismissDeviceLimit_Click" Content="بستن"/>
+                            <Button x:Name="DeviceLimitRetryBtn" Grid.Column="2" Style="{StaticResource PrimaryButton}" Click="RetryPresenceCheck_Click" Content="بررسی مجدد"/>
+                        </Grid>
+                    </StackPanel>
                 </Border>
             </Grid>
         </Grid>

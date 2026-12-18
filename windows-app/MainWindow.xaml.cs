@@ -1,15 +1,18 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using GloryVpn.Windows.Models;
 using GloryVpn.Windows.Services;
+using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 namespace GloryVpn.Windows;
@@ -20,6 +23,7 @@ public partial class MainWindow : Window
     private readonly GloryCloudflareClient _api;
     private readonly SingBoxCoreManager _core;
     private readonly DispatcherTimer _tickTimer;
+    private readonly SemaphoreSlim _vpnOpLock = new(1, 1);
 
     private PersistedState _state;
     private readonly ObservableCollection<ServerNode> _servers = new();
@@ -32,13 +36,23 @@ public partial class MainWindow : Window
     private bool _isConnecting;
     private bool _isTestingPings;
     private bool _isSyncingUsage;
+    private bool _isDeviceLimitBlocked;
     private bool _isExplicitExit;
     private DateTimeOffset _connectedSinceUtc;
     private long _sessionTrafficBytes;
     private long _lastUsageSyncMs;
     private long _usageBackoffUntilMs;
+    private long _lastPresenceMs;
+    private long _presenceBackoffUntilMs;
     private long _lastStateSaveMs;
+    private int _onlineCount;
+    private int _maxDevices;
+    private string _clientIp = string.Empty;
+    private AppUpdateInfo? _pendingUpdate;
+    private ServerAnnouncementInfo? _activeAnnouncement;
+    private CancellationTokenSource? _updateDownloadCts;
     private readonly string _appVersion;
+    private readonly bool _isPortable;
 
     public MainWindow(bool startMinimized)
     {
@@ -51,7 +65,8 @@ public partial class MainWindow : Window
 
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         _appVersion = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.0.0";
-        var portableTag = File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "portable.flag")) ? "Portable" : "Installed";
+        _isPortable = File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "portable.flag"));
+        var portableTag = _isPortable ? "Portable" : "Installed";
         LoginVersionText.Text = $"{_appVersion} • {portableTag}";
         DrawerVersionText.Text = $"Glory VPN {_appVersion} • Windows ({portableTag})";
 
@@ -59,11 +74,14 @@ public partial class MainWindow : Window
         SplitAppsListControl.ItemsSource = _filteredApps;
         LogsListControl.ItemsSource = _logs;
 
-        _core.LogReceived += (msg, lvl) => Dispatcher.Invoke(() => AppendLog("CORE", msg, lvl));
-        _core.CoreExited += reason => Dispatcher.Invoke(() => OnCoreUnexpectedExit(reason));
+        // CRITICAL CRASH FIX: Always use non-blocking BeginInvoke (NEVER synchronous Invoke!)
+        _core.LogReceived += (msg, lvl) => Dispatcher.BeginInvoke(() => AppendLog("CORE", msg, lvl));
+        _core.CoreExited += reason => Dispatcher.BeginInvoke(() => OnCoreUnexpectedExit(reason));
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _tickTimer.Tick += async (_, _) => await OnSecondTickAsync();
+
+        SystemEvents.SessionEnding += OnWindowsSessionEnding;
 
         App.ApplyTheme(_state.IsDark);
         ApplyLanguageStrings();
@@ -79,6 +97,12 @@ public partial class MainWindow : Window
         {
             Hide();
         }
+    }
+
+    private void OnWindowsSessionEnding(object sender, SessionEndingEventArgs e)
+    {
+        SendOfflinePresenceSyncBestEffort();
+        _core.StopImmediateForExit();
     }
 
     private void SetupSystemTray()
@@ -99,25 +123,43 @@ public partial class MainWindow : Window
             }
 
             var menu = new WinForms.ContextMenuStrip();
-            menu.Items.Add("Open Glory VPN", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
-            menu.Items.Add("Connect / Disconnect", null, (_, _) => Dispatcher.Invoke(async () => await ToggleConnectionAsync()));
-            menu.Items.Add("Best Server", null, (_, _) => Dispatcher.Invoke(async () => await ConnectBestServerAsync()));
+            menu.Items.Add("Open Glory VPN", null, (_, _) => Dispatcher.BeginInvoke(RestoreFromTray));
+            menu.Items.Add("Connect / Disconnect", null, (_, _) => Dispatcher.BeginInvoke(async () => await ToggleConnectionAsync()));
+            menu.Items.Add("Best Server", null, (_, _) => Dispatcher.BeginInvoke(async () => await ConnectBestServerAsync()));
             menu.Items.Add(new WinForms.ToolStripSeparator());
-            menu.Items.Add("Exit Glory VPN", null, (_, _) => Dispatcher.Invoke(ExitApplicationCleanly));
+            menu.Items.Add("Exit Glory VPN", null, (_, _) => Dispatcher.BeginInvoke(ExitApplicationCleanly));
 
             _trayIcon = new WinForms.NotifyIcon
             {
                 Icon = trayGraphic,
-                Text = "Glory VPN • Offline",
+                Text = "Glory VPN - Offline",
                 ContextMenuStrip = menu,
                 Visible = true
             };
-            _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+            _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(RestoreFromTray);
         }
         catch (Exception ex)
         {
             AppendLog("TRAY", $"Tray icon skipped: {ex.Message}", LogLevel.Warn);
         }
+    }
+
+    private void SetTrayTooltipSafe(string text)
+    {
+        if (_trayIcon == null) return;
+        try
+        {
+            // Strip surrogate emoji characters and clamp cleanly to <= 58 chars (NotifyIcon max is 63)
+            var sb = new StringBuilder(60);
+            foreach (var ch in text)
+            {
+                if (char.IsSurrogate(ch)) continue;
+                if (sb.Length >= 58) break;
+                sb.Append(ch);
+            }
+            _trayIcon.Text = sb.Length > 0 ? sb.ToString() : "Glory VPN";
+        }
+        catch { }
     }
 
     private void RestoreFromTray()
@@ -149,8 +191,11 @@ public partial class MainWindow : Window
     {
         try
         {
+            SystemEvents.SessionEnding -= OnWindowsSessionEnding;
+            _updateDownloadCts?.Cancel();
             _tickTimer.Stop();
-            _core.Stop();
+            _core.StopImmediateForExit();
+            SendOfflinePresenceSyncBestEffort();
             _store.Save(_state);
             if (_trayIcon != null)
             {
@@ -163,6 +208,361 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    // ==================== PRESENCE (ONLINE / HEARTBEAT / OFFLINE + DEVICE LIMIT) ====================
+
+    private async Task<bool> ReportPresenceAsync(string action, bool forceShowLimitModal = true)
+    {
+        var sub = _state.Subscription;
+        if (sub == null) return true;
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (action == "heartbeat" && now < _presenceBackoffUntilMs) return true;
+        _lastPresenceMs = now;
+
+        var res = await _api.ReportPresenceAsync(
+            panelOrigin: sub.PanelOrigin,
+            token: sub.Token,
+            action: action,
+            deviceId: _state.DeviceId,
+            deviceName: Environment.MachineName,
+            appVersion: _appVersion,
+            vpnConnected: _isConnected
+        );
+
+        if (res.EndpointNotEnabled)
+        {
+            _presenceBackoffUntilMs = now + 15L * 60_000L;
+            return true;
+        }
+
+        if (!res.IsOk) return true;
+
+        _onlineCount = res.OnlineCount;
+        _maxDevices = res.MaxDevices > 0 ? res.MaxDevices : sub.MaxDevices;
+        if (!string.IsNullOrWhiteSpace(res.ClientIp)) _clientIp = res.ClientIp;
+        UpdatePresenceBadge();
+
+        if (!res.Allowed)
+        {
+            _isDeviceLimitBlocked = true;
+            AppendLog("LIMIT", res.Reason ?? "Concurrent device limit exceeded", LogLevel.Error);
+            if (_isConnected || _isConnecting)
+            {
+                await DisconnectAsync(sendOfflinePresence: false);
+            }
+            if (forceShowLimitModal)
+            {
+                ShowDeviceLimitModal(res);
+            }
+            return false;
+        }
+
+        _isDeviceLimitBlocked = false;
+        DeviceLimitModalOverlay.Visibility = Visibility.Collapsed;
+        return true;
+    }
+
+    private void SendOfflinePresenceSyncBestEffort()
+    {
+        var sub = _state.Subscription;
+        if (sub == null) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(2200);
+            _api.ReportPresenceAsync(
+                panelOrigin: sub.PanelOrigin,
+                token: sub.Token,
+                action: "offline",
+                deviceId: _state.DeviceId,
+                deviceName: Environment.MachineName,
+                appVersion: _appVersion,
+                vpnConnected: false,
+                ct: cts.Token
+            ).GetAwaiter().GetResult();
+        }
+        catch { }
+    }
+
+    private void UpdatePresenceBadge()
+    {
+        var parts = new List<string>();
+        if (_maxDevices > 0)
+        {
+            parts.Add(_state.IsPersian
+                ? GloryJalaliCalendar.ToPersianDigits($"دستگاه‌های آنلاین: {_onlineCount} از {_maxDevices}")
+                : $"Online devices: {_onlineCount}/{_maxDevices}");
+        }
+        else if (_onlineCount > 0)
+        {
+            parts.Add(_state.IsPersian
+                ? GloryJalaliCalendar.ToPersianDigits($"آنلاین: {_onlineCount}")
+                : $"Online: {_onlineCount}");
+        }
+        if (!string.IsNullOrWhiteSpace(_clientIp))
+        {
+            parts.Add($"IP: {_clientIp}");
+        }
+
+        if (parts.Count > 0)
+        {
+            DrawerPresenceText.Text = string.Join("  •  ", parts);
+            DrawerPresenceText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            DrawerPresenceText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ShowDeviceLimitModal(PresenceResult res)
+    {
+        var fa = _state.IsPersian;
+        DeviceLimitTitle.Text = fa ? "⛔ محدودیت تعداد کاربر همزمان" : "⛔ Concurrent Device Limit Reached";
+        DeviceLimitReason.Text = !string.IsNullOrWhiteSpace(res.Reason)
+            ? res.Reason
+            : (fa
+                ? $"حداکثر تعداد دستگاه همزمان ({res.OnlineCount}/{res.MaxDevices}) پر شده است. لطفاً در دستگاه دیگر برنامه را ببندید."
+                : $"Maximum concurrent devices ({res.OnlineCount}/{res.MaxDevices}) reached. Close Glory VPN on another device first.");
+
+        if (res.ActiveDevices.Count > 0)
+        {
+            var sb = new StringBuilder();
+            foreach (var d in res.ActiveDevices)
+            {
+                sb.AppendLine($"• {d.DeviceName} ({d.Platform}) — IP: {d.Ip}");
+            }
+            DeviceLimitListText.Text = sb.ToString().TrimEnd();
+        }
+        else
+        {
+            DeviceLimitListText.Text = !string.IsNullOrWhiteSpace(res.ClientIp)
+                ? $"IP: {res.ClientIp}"
+                : (fa ? "دستگاه دیگری در حال استفاده از این اشتراک است." : "Another device is currently active on this account.");
+        }
+
+        DeviceLimitModalOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void DismissDeviceLimit_Click(object sender, RoutedEventArgs e) =>
+        DeviceLimitModalOverlay.Visibility = Visibility.Collapsed;
+
+    private async void RetryPresenceCheck_Click(object sender, RoutedEventArgs e)
+    {
+        DeviceLimitRetryBtn.IsEnabled = false;
+        var allowed = await ReportPresenceAsync("online", forceShowLimitModal: true);
+        DeviceLimitRetryBtn.IsEnabled = true;
+        if (allowed)
+        {
+            ShowBanner(_state.IsPersian ? "اسلات دستگاه آزاد شد؛ می‌توانید وصل شوید." : "Device slot available; you can connect now.", isError: false);
+        }
+    }
+
+    // ==================== IN-APP UPDATE & ONE-TIME SERVER ANNOUNCEMENTS ====================
+
+    private async Task CheckServerMetaAsync(AppUpdateInfo? embeddedUpdate, ServerAnnouncementInfo? embeddedAnnouncement, bool userInitiated = false)
+    {
+        var sub = _state.Subscription;
+        if (sub == null) return;
+
+        AppUpdateInfo? update = embeddedUpdate;
+        ServerAnnouncementInfo? announcement = embeddedAnnouncement;
+
+        if (update == null || announcement == null)
+        {
+            var meta = await _api.FetchAppMetaAsync(sub.PanelOrigin, sub.Token, _appVersion);
+            update ??= meta.Update;
+            announcement ??= meta.Announcement;
+        }
+
+        if (update != null && IsNewerVersion(update.Version, _appVersion))
+        {
+            _pendingUpdate = update;
+            ShowUpdateModal(update);
+        }
+        else if (userInitiated)
+        {
+            ShowBanner(_state.IsPersian
+                ? $"شما از آخرین نسخه ({_appVersion}) استفاده می‌کنید."
+                : $"You are on the latest version ({_appVersion}).", isError: false);
+        }
+
+        if (announcement != null && !_state.SeenAnnouncementIds.Contains(announcement.Id, StringComparer.Ordinal))
+        {
+            ShowOneTimeAnnouncement(announcement);
+        }
+    }
+
+    private static bool IsNewerVersion(string remoteRaw, string localRaw)
+    {
+        static int[] Parse(string s) => s.Trim().TrimStart('v', 'V')
+            .Split('.', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => int.TryParse(new string(p.TakeWhile(char.IsDigit).ToArray()), out var n) ? n : 0)
+            .ToArray();
+
+        var r = Parse(remoteRaw);
+        var l = Parse(localRaw);
+        var len = Math.Max(r.Length, l.Length);
+        for (var i = 0; i < len; i++)
+        {
+            var rv = i < r.Length ? r[i] : 0;
+            var lv = i < l.Length ? l[i] : 0;
+            if (rv != lv) return rv > lv;
+        }
+        return false;
+    }
+
+    private void ShowUpdateModal(AppUpdateInfo update)
+    {
+        var fa = _state.IsPersian;
+        UpdateModalTitle.Text = fa ? "🚀 نسخه جدید Glory VPN آماده است!" : "🚀 New Glory VPN Update Available!";
+        UpdateModalVersion.Text = fa
+            ? $"نسخه جدید: {update.Version}  (فعلی: {_appVersion})"
+            : $"New version: {update.Version}  (Current: {_appVersion})";
+        UpdateModalChangelog.Text = string.IsNullOrWhiteSpace(update.Changelog)
+            ? (fa ? "بهبود سرعت اتصال، رفع خطاها و ارتقای امنیت." : "Performance improvements, bug fixes, and security updates.")
+            : update.Changelog;
+        UpdateLaterBtn.Visibility = update.Force ? Visibility.Collapsed : Visibility.Visible;
+        UpdateProgressPanel.Visibility = Visibility.Collapsed;
+        UpdateDownloadBtn.IsEnabled = true;
+        UpdateModalOverlay.Visibility = Visibility.Visible;
+    }
+
+    private async void CheckUpdateManual_Click(object sender, RoutedEventArgs e)
+    {
+        DrawerOverlay.Visibility = Visibility.Collapsed;
+        await CheckServerMetaAsync(null, null, userInitiated: true);
+    }
+
+    private void DismissUpdateModal_Click(object sender, RoutedEventArgs e)
+    {
+        _updateDownloadCts?.Cancel();
+        UpdateModalOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private async void StartInAppUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate == null) return;
+        UpdateDownloadBtn.IsEnabled = false;
+        UpdateProgressPanel.Visibility = Visibility.Visible;
+        UpdateProgressBar.Value = 0;
+        UpdateProgressPercent.Text = "0%";
+        UpdateProgressStatus.Text = _state.IsPersian ? "در حال دانلود فایل آپدیت..." : "Downloading update package...";
+
+        _updateDownloadCts?.Cancel();
+        _updateDownloadCts = new CancellationTokenSource();
+
+        try
+        {
+            var tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "GloryVPN-Update");
+            var isZip = _pendingUpdate.DownloadUrl.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+            var fileName = isZip ? $"GloryVPN-{_pendingUpdate.Version}-Portable.zip" : $"GloryVPN-{_pendingUpdate.Version}-Setup.exe";
+            var targetFile = System.IO.Path.Combine(tempDir, fileName);
+
+            var progress = new Progress<(double Percent, long Downloaded, long Total)>(p =>
+            {
+                UpdateProgressBar.Value = p.Percent;
+                UpdateProgressPercent.Text = $"{p.Percent:F0}%";
+                var dlFmt = GloryJalaliCalendar.FormatBytes(p.Downloaded, _state.IsPersian);
+                var totFmt = p.Total > 0 ? GloryJalaliCalendar.FormatBytes(p.Total, _state.IsPersian) : "...";
+                UpdateProgressStatus.Text = _state.IsPersian
+                    ? $"در حال دانلود: {dlFmt} از {totFmt}"
+                    : $"Downloading: {dlFmt} / {totFmt}";
+            });
+
+            await _api.DownloadFileWithProgressAsync(_pendingUpdate.DownloadUrl, targetFile, progress, _updateDownloadCts.Token);
+
+            UpdateProgressStatus.Text = _state.IsPersian ? "دانلود کامل شد! در حال اجرای نصب‌کننده..." : "Download complete! Launching installer...";
+            AppendLog("UPDATE", $"Downloaded update to {targetFile}", LogLevel.Success);
+
+            // Disconnect cleanly & notify panel offline before launching installer
+            await DisconnectAsync(sendOfflinePresence: true);
+
+            if (isZip)
+            {
+                var extractDir = System.IO.Path.Combine(tempDir, "extracted");
+                if (Directory.Exists(extractDir)) Directory.Delete(extractDir, recursive: true);
+                ZipFile.ExtractToDirectory(targetFile, extractDir);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{extractDir}\"") { UseShellExecute = true });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo(targetFile) { UseShellExecute = true });
+            }
+
+            ExitApplicationCleanly();
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateDownloadBtn.IsEnabled = true;
+            UpdateProgressPanel.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            UpdateDownloadBtn.IsEnabled = true;
+            UpdateProgressStatus.Text = _state.IsPersian ? $"خطا در دانلود: {ex.Message}" : $"Download failed: {ex.Message}";
+            AppendLog("UPDATE", $"Update download error: {ex.Message}", LogLevel.Error);
+        }
+    }
+
+    private void ShowOneTimeAnnouncement(ServerAnnouncementInfo announcement)
+    {
+        _activeAnnouncement = announcement;
+        // Mark as seen immediately so it is guaranteed NEVER to repeat on next launch
+        if (!_state.SeenAnnouncementIds.Contains(announcement.Id, StringComparer.Ordinal))
+        {
+            _state.SeenAnnouncementIds.Add(announcement.Id);
+            if (_state.SeenAnnouncementIds.Count > 100)
+                _state.SeenAnnouncementIds.RemoveRange(0, _state.SeenAnnouncementIds.Count - 100);
+            _store.Save(_state);
+        }
+
+        AnnounceModalTitle.Text = string.IsNullOrWhiteSpace(announcement.Title)
+            ? (_state.IsPersian ? "📢 اطلاعیه جدید" : "📢 Announcement")
+            : announcement.Title;
+        AnnounceModalBody.Text = announcement.Body;
+
+        if (!string.IsNullOrWhiteSpace(announcement.ActionUrl))
+        {
+            AnnounceActionBtn.Content = string.IsNullOrWhiteSpace(announcement.ActionLabel)
+                ? (_state.IsPersian ? "باز کردن لینک" : "Open Link")
+                : announcement.ActionLabel;
+            AnnounceActionBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            AnnounceActionBtn.Visibility = Visibility.Collapsed;
+        }
+
+        AnnouncementModalOverlay.Visibility = Visibility.Visible;
+
+        if (announcement.Notify && _trayIcon != null)
+        {
+            try
+            {
+                _trayIcon.ShowBalloonTip(
+                    6000,
+                    string.IsNullOrWhiteSpace(announcement.Title) ? "Glory VPN" : announcement.Title,
+                    announcement.Body,
+                    WinForms.ToolTipIcon.Info
+                );
+            }
+            catch { }
+        }
+    }
+
+    private void AnnouncementAction_Click(object sender, RoutedEventArgs e)
+    {
+        var url = _activeAnnouncement?.ActionUrl;
+        if (GloryCloudflareClient.IsSafeHttpsPublicUrl(url))
+        {
+            try { Process.Start(new ProcessStartInfo(url!) { UseShellExecute = true }); } catch { }
+        }
+        AnnouncementModalOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void DismissAnnouncement_Click(object sender, RoutedEventArgs e) =>
+        AnnouncementModalOverlay.Visibility = Visibility.Collapsed;
+
     // ==================== SESSION & CLOUDFLARE PANEL ====================
 
     private async Task BootstrapSessionAsync()
@@ -173,7 +573,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Show cached dashboard immediately while refreshing silently in background
         LoadServersIntoUi(_state.CachedServers);
         ShowDashboardView();
         UpdateSubscriptionWidgets();
@@ -195,7 +594,11 @@ public partial class MainWindow : Window
             LoadServersIntoUi(_state.CachedServers);
             UpdateSubscriptionWidgets();
             AppendLog("SUB", $"Loaded {_servers.Count} servers ({res.Subscription.Username})", LogLevel.Success);
+
+            _ = ReportPresenceAsync("online");
+            _ = CheckServerMetaAsync(res.Update, res.Announcement);
             await TestAllPingsAsync(autoSelectFastest: _state.AutoBestServer);
+
             if (_state.PendingTxBytes + _state.PendingRxBytes >= 1L * 1024L * 1024L)
             {
                 _ = SyncPendingTrafficToPanelAsync(force: true);
@@ -204,7 +607,7 @@ public partial class MainWindow : Window
         else if (res.IsRejected)
         {
             AppendLog("AUTH", $"Subscription rejected: {res.ErrorMessage}", LogLevel.Error);
-            DisconnectNow();
+            await DisconnectAsync(sendOfflinePresence: false);
             _state.Subscription = null;
             _state.CachedServers.Clear();
             _store.Save(_state);
@@ -248,6 +651,9 @@ public partial class MainWindow : Window
             ShowDashboardView();
             UpdateSubscriptionWidgets();
             AppendLog("AUTH", $"Signed in as {res.Subscription.Username} ({res.Servers.Count} servers)", LogLevel.Success);
+
+            _ = ReportPresenceAsync("online");
+            _ = CheckServerMetaAsync(res.Update, res.Announcement);
             await TestAllPingsAsync(autoSelectFastest: _state.AutoBestServer);
         }
         else
@@ -277,12 +683,14 @@ public partial class MainWindow : Window
             LoadServersIntoUi(_state.CachedServers);
             UpdateSubscriptionWidgets();
             ShowBanner(_state.IsPersian ? "لیست سرورها و اطلاعات اشتراک بروزرسانی شد." : "Subscription & servers refreshed.", isError: false);
+            _ = ReportPresenceAsync("online", forceShowLimitModal: false);
+            _ = CheckServerMetaAsync(res.Update, res.Announcement);
             await TestAllPingsAsync(autoSelectFastest: _state.AutoBestServer);
             _ = SyncPendingTrafficToPanelAsync(force: true);
         }
         else if (res.IsRejected)
         {
-            DisconnectNow();
+            await DisconnectAsync(sendOfflinePresence: false);
             _state.Subscription = null;
             _state.CachedServers.Clear();
             _store.Save(_state);
@@ -294,18 +702,15 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== CONNECTION & TUN CORE ====================
+    // ==================== CRASH-FREE CONNECTION & TUN CORE ====================
 
-    private async void ConnectToggle_Click(object sender, RoutedEventArgs e)
-    {
-        await ToggleConnectionAsync();
-    }
+    private async void ConnectToggle_Click(object sender, RoutedEventArgs e) => await ToggleConnectionAsync();
 
     private async Task ToggleConnectionAsync()
     {
         if (_isConnected || _isConnecting)
         {
-            DisconnectNow();
+            await DisconnectAsync(sendOfflinePresence: true);
             return;
         }
         var target = GetSelectedServer();
@@ -317,10 +722,7 @@ public partial class MainWindow : Window
         await ConnectToServerAsync(target);
     }
 
-    private async void BestServerConnect_Click(object sender, MouseButtonEventArgs e)
-    {
-        await ConnectBestServerAsync();
-    }
+    private async void BestServerConnect_Click(object sender, MouseButtonEventArgs e) => await ConnectBestServerAsync();
 
     private async Task ConnectBestServerAsync()
     {
@@ -344,61 +746,112 @@ public partial class MainWindow : Window
 
     private async Task ConnectToServerAsync(ServerNode node)
     {
-        // Local quota pre-check
-        if (_state.Subscription is { IsUnlimitedQuota: false } sub)
+        await _vpnOpLock.WaitAsync();
+        try
         {
-            var effective = sub.UsedBytes + _state.PendingTxBytes + _state.PendingRxBytes;
-            if (sub.TotalBytes > 0 && effective >= sub.TotalBytes)
+            // Local quota pre-check
+            if (_state.Subscription is { IsUnlimitedQuota: false } sub)
             {
-                ShowBanner(_state.IsPersian ? "حجم اشتراک شما به پایان رسیده است." : "Your subscription quota is exhausted.", isError: true);
-                return;
+                var effective = sub.UsedBytes + _state.PendingTxBytes + _state.PendingRxBytes;
+                if (sub.TotalBytes > 0 && effective >= sub.TotalBytes)
+                {
+                    ShowBanner(_state.IsPersian ? "حجم اشتراک شما به پایان رسیده است." : "Your subscription quota is exhausted.", isError: true);
+                    return;
+                }
+            }
+
+            // Presence / concurrent device limit check before connecting
+            var allowed = await ReportPresenceAsync("online", forceShowLimitModal: true);
+            if (!allowed || _isDeviceLimitBlocked) return;
+
+            _tickTimer.Stop();
+            _isConnecting = true;
+            _isConnected = false;
+            UpdateConnectionUi();
+            AppendLog("VPN", $"Connecting to {node.Remark} [{node.Protocol}/{node.Network}/{node.Security}]...", LogLevel.Info);
+
+            var (ok, error) = await _core.StartAsync(
+                node: node,
+                bypassIran: _state.BypassIran,
+                splitMode: _state.SplitMode,
+                splitProcesses: _state.SplitProcesses,
+                discordVoiceBoost: _state.DiscordVoiceBoost
+            );
+
+            _isConnecting = false;
+            if (ok)
+            {
+                _isConnected = true;
+                _connectedSinceUtc = DateTimeOffset.UtcNow;
+                _sessionTrafficBytes = 0;
+                _tickTimer.Start();
+                DismissBanner();
+                UpdateConnectionUi();
+
+                // Notify panel that VPN is actively connected + verify real end-to-end tunnel latency
+                _ = ReportPresenceAsync("online", forceShowLimitModal: false);
+                _ = VerifyRealTunnelConnectivityAsync(node);
+            }
+            else
+            {
+                _isConnected = false;
+                UpdateConnectionUi();
+                ShowBanner(error ?? (_state.IsPersian ? "خطا در برقراری اتصال" : "Connection failed"), isError: true);
             }
         }
-
-        _isConnecting = true;
-        _isConnected = false;
-        UpdateConnectionUi();
-        AppendLog("VPN", $"Connecting to {node.Remark} [{node.Protocol}]...", LogLevel.Info);
-
-        var (ok, error) = await _core.StartAsync(
-            node: node,
-            bypassIran: _state.BypassIran,
-            splitMode: _state.SplitMode,
-            splitProcesses: _state.SplitProcesses,
-            discordVoiceBoost: _state.DiscordVoiceBoost
-        );
-
-        _isConnecting = false;
-        if (ok)
+        finally
         {
-            _isConnected = true;
-            _connectedSinceUtc = DateTimeOffset.UtcNow;
-            _sessionTrafficBytes = 0;
-            _tickTimer.Start();
-            DismissBanner();
+            _vpnOpLock.Release();
+        }
+    }
+
+    private async Task VerifyRealTunnelConnectivityAsync(ServerNode node)
+    {
+        await Task.Delay(700);
+        if (!_isConnected) return;
+        var delay = await _core.TestRealTunnelDelayAsync();
+        if (!_isConnected) return;
+
+        if (delay > 0)
+        {
+            AppendLog("TEST", $"Real tunnel check OK -> {node.Remark} ({delay} ms)", LogLevel.Success);
+            ConnServerSubtitle.Text = $"{node.Remark}  •  ✓ {delay} ms";
         }
         else
         {
-            _isConnected = false;
-            ShowBanner(error ?? (_state.IsPersian ? "خطا در برقراری اتصال" : "Connection failed"), isError: true);
+            AppendLog("TEST", $"Tunnel started but no internet response from {node.Remark} — try another server.", LogLevel.Warn);
+            ShowBanner(_state.IsPersian
+                ? $"اتصال به «{node.Remark}» برقرار شد ولی پاسخی از اینترنت نیامد؛ سرور دیگری را امتحان کنید."
+                : $"Connected to {node.Remark}, but remote server did not respond. Try another server.", isError: true);
         }
-        UpdateConnectionUi();
     }
 
-    private void DisconnectNow()
+    private async Task DisconnectAsync(bool sendOfflinePresence)
     {
-        _tickTimer.Stop();
-        _core.Stop();
-        _isConnected = false;
-        _isConnecting = false;
-        DownSpeedText.Text = "0 B/s";
-        UpSpeedText.Text = "0 B/s";
-        TimerValueText.Text = _state.IsPersian ? "۰۰:۰۰:۰۰" : "00:00:00";
-        UpdateConnectionUi();
-        AppendLog("VPN", "Disconnected", LogLevel.Info);
+        await _vpnOpLock.WaitAsync();
+        try
+        {
+            _tickTimer.Stop();
+            _isConnected = false;
+            _isConnecting = false;
+            DownSpeedText.Text = "0 B/s";
+            UpSpeedText.Text = "0 B/s";
+            TimerValueText.Text = _state.IsPersian ? "۰۰:۰۰:۰۰" : "00:00:00";
+            UpdateConnectionUi();
 
-        // Sync pending bytes on disconnect only if >= 1 MB (Cloudflare Free KV-friendly)
-        _ = SyncPendingTrafficToPanelAsync(force: true);
+            await _core.StopAsync();
+            AppendLog("VPN", "Disconnected cleanly", LogLevel.Info);
+
+            _ = SyncPendingTrafficToPanelAsync(force: true);
+            if (sendOfflinePresence)
+            {
+                _ = ReportPresenceAsync("offline", forceShowLimitModal: false);
+            }
+        }
+        finally
+        {
+            _vpnOpLock.Release();
+        }
     }
 
     private void OnCoreUnexpectedExit(string? reason)
@@ -414,9 +867,10 @@ public partial class MainWindow : Window
             ShowBanner(reason, isError: true);
         }
         _ = SyncPendingTrafficToPanelAsync(force: true);
+        _ = ReportPresenceAsync("offline", forceShowLimitModal: false);
     }
 
-    // ==================== 1-SECOND TICK & CLOUDFLARE FREE KV-FRIENDLY TRAFFIC SYNC ====================
+    // ==================== 1-SECOND TICK, HEARTBEAT & CLOUDFLARE FREE KV-FRIENDLY TRAFFIC SYNC ====================
 
     private async Task OnSecondTickAsync()
     {
@@ -451,18 +905,23 @@ public partial class MainWindow : Window
             if (sub.TotalBytes > 0 && effectiveUsed >= sub.TotalBytes)
             {
                 AppendLog("QUOTA", "Local data quota reached -> disconnecting", LogLevel.Warn);
-                DisconnectNow();
+                await DisconnectAsync(sendOfflinePresence: true);
                 ShowBanner(_state.IsPersian ? "حجم اشتراک شما به پایان رسیده است." : "Your subscription data quota has been reached.", isError: true);
                 _ = SyncPendingTrafficToPanelAsync(force: true, bypassMinThreshold: true);
                 return;
             }
         }
 
-        // Cloudflare Free KV-friendly batching (1,000 KV writes/day limit):
-        // Limited accounts: every 15 min (>=5 MB) or 100 MB burst
-        // Unlimited accounts: every 30 min (>=20 MB) or 250 MB burst
-        var pendingTotal = _state.PendingTxBytes + _state.PendingRxBytes;
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        // Presence heartbeat every 4 minutes while connected
+        if (now - _lastPresenceMs >= 4L * 60_000L)
+        {
+            _ = ReportPresenceAsync("heartbeat", forceShowLimitModal: true);
+        }
+
+        // Cloudflare Free KV-friendly traffic batching
+        var pendingTotal = _state.PendingTxBytes + _state.PendingRxBytes;
         var isUnlimited = _state.Subscription?.IsUnlimitedQuota ?? true;
         var minIntervalMs = isUnlimited ? 30L * 60_000L : 15L * 60_000L;
         var minPeriodicBytes = isUnlimited ? 20L * 1024L * 1024L : 5L * 1024L * 1024L;
@@ -485,20 +944,12 @@ public partial class MainWindow : Window
 
         var tx = _state.PendingTxBytes;
         var rx = _state.PendingRxBytes;
-        var minBytes = bypassMinThreshold
-            ? 1L
-            : force
-                ? 1L * 1024L * 1024L
-                : 5L * 1024L * 1024L;
-
+        var minBytes = bypassMinThreshold ? 1L : force ? 1L * 1024L * 1024L : 5L * 1024L * 1024L;
         if (tx + rx < minBytes) return;
 
         _isSyncingUsage = true;
         _lastUsageSyncMs = now;
-        if (string.IsNullOrWhiteSpace(_state.ActiveBatchId))
-        {
-            _state.ActiveBatchId = Guid.NewGuid().ToString();
-        }
+        if (string.IsNullOrWhiteSpace(_state.ActiveBatchId)) _state.ActiveBatchId = Guid.NewGuid().ToString();
         var batchId = _state.ActiveBatchId;
         _store.Save(_state);
 
@@ -527,7 +978,7 @@ public partial class MainWindow : Window
 
                 if (res.QuotaExceeded && _isConnected)
                 {
-                    DisconnectNow();
+                    await DisconnectAsync(sendOfflinePresence: true);
                     ShowBanner(res.Message ?? (_state.IsPersian ? "حجم اشتراک شما تمام شده است." : "Quota exhausted."), isError: true);
                 }
             }
@@ -537,7 +988,7 @@ public partial class MainWindow : Window
             }
             else if (res.IsRejected)
             {
-                if (_isConnected) DisconnectNow();
+                if (_isConnected) await DisconnectAsync(sendOfflinePresence: false);
                 ShowBanner(res.Message ?? "Subscription disabled.", isError: true);
             }
         }
@@ -549,10 +1000,7 @@ public partial class MainWindow : Window
 
     // ==================== AUTO-PING & PIN FAVORITE SERVERS ====================
 
-    private async void PingAll_Click(object sender, RoutedEventArgs e)
-    {
-        await TestAllPingsAsync(autoSelectFastest: false);
-    }
+    private async void PingAll_Click(object sender, RoutedEventArgs e) => await TestAllPingsAsync(autoSelectFastest: false);
 
     private async Task TestAllPingsAsync(bool autoSelectFastest)
     {
@@ -571,7 +1019,7 @@ public partial class MainWindow : Window
             try
             {
                 var ping = await MeasureTcpPingAsync(node.Host, node.Port);
-                Dispatcher.Invoke(() =>
+                await Dispatcher.BeginInvoke(() =>
                 {
                     node.PingMs = ping;
                     node.IsTesting = false;
@@ -604,7 +1052,7 @@ public partial class MainWindow : Window
         {
             using var cts = new CancellationTokenSource(2800);
             using var client = new TcpClient();
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var sw = Stopwatch.StartNew();
             await client.ConnectAsync(host, port, cts.Token);
             sw.Stop();
             return (int)Math.Max(1, sw.ElapsedMilliseconds);
@@ -670,8 +1118,9 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { Tag: ServerNode node })
         {
+            var wasConnected = _isConnected;
             SelectServer(node);
-            if (_isConnected)
+            if (wasConnected)
             {
                 await ConnectToServerAsync(node);
             }
@@ -698,7 +1147,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== PRO SPLIT TUNNELING (DISCORD VOICE + GO LIVE) ====================
+    // ==================== PRO SPLIT TUNNELING (DISCORD VOICE + GO LIVE + TELEGRAM) ====================
 
     private void LoadSplitTunnelApps()
     {
@@ -841,15 +1290,24 @@ public partial class MainWindow : Window
 
     private async void ApplySplitChanges_Click(object sender, RoutedEventArgs e)
     {
-        SaveSelectedSplitProcesses();
-        AppendLog("SPLIT", $"Saved Split Tunneling mode={_state.SplitMode} ({_state.SplitProcesses.Count} apps, DiscordBoost={_state.DiscordVoiceBoost})", LogLevel.Success);
-        if (_isConnected && GetSelectedServer() is { } current)
+        ApplySplitReconnectBtn.IsEnabled = false;
+        try
         {
-            await ConnectToServerAsync(current);
+            SaveSelectedSplitProcesses();
+            AppendLog("SPLIT", $"Saved Split Tunneling mode={_state.SplitMode} ({_state.SplitProcesses.Count} apps, DiscordBoost={_state.DiscordVoiceBoost})", LogLevel.Success);
+            if (_isConnected && GetSelectedServer() is { } current)
+            {
+                await ConnectToServerAsync(current);
+                ShowBanner(_state.IsPersian ? "تنظیمات اسپلیت تانلینگ روی اتصال فعال اعمال شد." : "Split Tunneling applied to active tunnel.", isError: false);
+            }
+            else
+            {
+                ShowBanner(_state.IsPersian ? "تنظیمات اسپلیت تانلینگ ذخیره شد." : "Split Tunneling settings saved.", isError: false);
+            }
         }
-        else
+        finally
         {
-            ShowBanner(_state.IsPersian ? "تنظیمات اسپلیت تانلینگ ذخیره شد." : "Split Tunneling settings saved.", isError: false);
+            ApplySplitReconnectBtn.IsEnabled = true;
         }
     }
 
@@ -882,6 +1340,7 @@ public partial class MainWindow : Window
         _store.Save(_state);
         ApplyLanguageStrings();
         UpdateSubscriptionWidgets();
+        UpdatePresenceBadge();
         UpdateBestServerCard();
         UpdateConnectionUi();
     }
@@ -893,7 +1352,7 @@ public partial class MainWindow : Window
         _store.Save(_state);
     }
 
-    private void SignOut_Click(object sender, RoutedEventArgs e)
+    private async void SignOut_Click(object sender, RoutedEventArgs e)
     {
         var confirm = System.Windows.MessageBox.Show(
             _state.IsPersian ? "آیا می‌خواهید از حساب اشتراک خود خارج شوید؟" : "Sign out of your current subscription?",
@@ -903,7 +1362,7 @@ public partial class MainWindow : Window
         );
         if (confirm != MessageBoxResult.Yes) return;
 
-        DisconnectNow();
+        await DisconnectAsync(sendOfflinePresence: true);
         DrawerOverlay.Visibility = Visibility.Collapsed;
         _state.Subscription = null;
         _state.CachedServers.Clear();
@@ -917,6 +1376,7 @@ public partial class MainWindow : Window
     private void OpenDrawer_Click(object sender, RoutedEventArgs e)
     {
         UpdateSubscriptionWidgets();
+        UpdatePresenceBadge();
         SyncSettingsTogglesToUi();
         DrawerOverlay.Visibility = Visibility.Visible;
     }
@@ -957,9 +1417,7 @@ public partial class MainWindow : Window
         try
         {
             if (System.Windows.Clipboard.ContainsText())
-            {
                 LoginLinkBox.Text = System.Windows.Clipboard.GetText().Trim();
-            }
         }
         catch { }
     }
@@ -1072,16 +1530,9 @@ public partial class MainWindow : Window
     private void UpdateBestServerCard()
     {
         var fastest = _servers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault();
-        if (fastest != null)
-        {
-            BestServerSubtitle.Text = $"{fastest.Remark} • {fastest.PingDisplay}";
-        }
-        else
-        {
-            BestServerSubtitle.Text = _state.IsPersian
-                ? "کمترین پینگ به‌صورت خودکار انتخاب می‌شود"
-                : "Automatically picks lowest-latency server";
-        }
+        BestServerSubtitle.Text = fastest != null
+            ? $"{fastest.Remark} • {fastest.PingDisplay}"
+            : (_state.IsPersian ? "کمترین پینگ به‌صورت خودکار انتخاب می‌شود" : "Automatically picks lowest-latency server");
     }
 
     private void UpdateConnectionUi()
@@ -1101,7 +1552,7 @@ public partial class MainWindow : Window
             TitleStatusText.Text = fa ? "در حال اتصال" : "Connecting";
             TitleStatusText.Foreground = warning;
             SetPowerButtonVisual(warning, fa ? "صبر کنید" : "Wait");
-            if (_trayIcon != null) _trayIcon.Text = "Glory VPN • Connecting...";
+            SetTrayTooltipSafe("Glory VPN - Connecting...");
         }
         else if (_isConnected)
         {
@@ -1109,7 +1560,7 @@ public partial class MainWindow : Window
             TitleStatusText.Text = fa ? "متصل" : "Connected";
             TitleStatusText.Foreground = emerald;
             SetPowerButtonVisual(emerald, fa ? "قطع" : "Stop");
-            if (_trayIcon != null) _trayIcon.Text = $"Glory VPN • Connected ({selected?.Remark})"[..Math.Min(60, $"Glory VPN • Connected ({selected?.Remark})".Length)];
+            SetTrayTooltipSafe($"Glory VPN - Connected ({selected?.Remark ?? "Active"})");
         }
         else
         {
@@ -1117,7 +1568,7 @@ public partial class MainWindow : Window
             TitleStatusText.Text = fa ? "آفلاین" : "Offline";
             TitleStatusText.Foreground = muted;
             SetPowerButtonVisual(accent, fa ? "اتصال" : "Connect");
-            if (_trayIcon != null) _trayIcon.Text = "Glory VPN • Offline";
+            SetTrayTooltipSafe("Glory VPN - Offline");
         }
     }
 
@@ -1158,7 +1609,14 @@ public partial class MainWindow : Window
         DrawerThemeLabel.Text = fa ? "حالت تاریک (Dark Mode)" : "Dark Mode";
         DrawerStartupLabel.Text = fa ? "اجرا با روشن شدن ویندوز" : "Launch on Windows Startup";
         DrawerLangBtn.Content = fa ? "🌐  تغییر زبان (English)" : "🌐  Switch Language (فارسی)";
+        DrawerCheckUpdateBtn.Content = fa ? "⬇  بررسی آپدیت جدید" : "⬇  Check for Updates";
         DrawerSignOutBtn.Content = fa ? "خروج از حساب کاربری" : "Sign Out";
+
+        UpdateLaterBtn.Content = fa ? "بعداً" : "Later";
+        UpdateDownloadBtn.Content = fa ? "دانلود و نصب" : "Download & Install";
+        AnnounceOkBtn.Content = fa ? "متوجه شدم" : "Got it";
+        DeviceLimitCloseBtn.Content = fa ? "بستن" : "Close";
+        DeviceLimitRetryBtn.Content = fa ? "بررسی مجدد" : "Retry";
 
         SplitPageTitle.Text = fa ? "اسپلیت تانلینگ حرفه‌ای (Split Tunneling)" : "Pro Split Tunneling (TUN)";
         SplitPageSubtitle.Text = fa

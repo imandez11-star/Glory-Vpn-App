@@ -92,6 +92,7 @@ data class SubscriptionInfo(
     val panelOrigin: String,
     val token: String,
     val brandName: String = "GLORY VPN",
+    val maxDevices: Int = 0,
     val lastSyncedAt: Long = System.currentTimeMillis()
 ) {
     val totalBytes: Long
@@ -169,6 +170,7 @@ data class PersistedSession(
     val autoBestServer: Boolean = true,
     val bypassIran: Boolean = true,
     val pinnedServerKeys: Set<String> = emptySet(),
+    val seenAnnouncementIds: Set<String> = emptySet(),
     val pendingTrafficTxBytes: Long = 0L,
     val pendingTrafficRxBytes: Long = 0L,
     val splitTunnelConfig: SplitTunnelConfig = SplitTunnelConfig()

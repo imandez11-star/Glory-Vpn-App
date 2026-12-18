@@ -12,20 +12,30 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.AppThemeMode
 import com.example.model.AuthState
 import com.example.model.DashboardDestination
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.GloryAnnouncementDialog
+import com.example.ui.screens.GloryDeviceLimitDialog
+import com.example.ui.screens.GloryUpdateDialog
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.SessionCheckingScreen
 import com.example.ui.screens.SplitTunnelingScreen
 import com.example.ui.theme.GloryVpnTheme
+import com.example.util.GloryServerExtras
 import com.example.viewmodel.GloryViewModel
 
 class MainActivity : ComponentActivity() {
@@ -95,6 +105,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
+            val openSafeExternalUrl: (String) -> Unit = { url ->
+                if (GloryServerExtras.isSafeHttpsPublicUrl(url)) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
             GloryVpnTheme(
                 language = uiState.language,
                 themeMode = uiState.themeMode
@@ -154,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                         onToggleLanguage = viewModel::toggleLanguage,
                                         onToggleTheme = viewModel::toggleThemeMode,
                                         onNavigate = viewModel::navigateTo,
+                                        onCheckUpdates = { viewModel.checkServerMeta(manual = true) },
                                         onCopySubLink = { msg -> viewModel.showTransientBanner(msg, isError = false) },
                                         onDismissBanner = viewModel::dismissBanner,
                                         onLogoutConfirmed = viewModel::logout
@@ -184,6 +219,42 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+
+                // In-App Update Alert & Downloader Modal
+                val pendingUpdate = uiState.pendingUpdate
+                if (pendingUpdate != null) {
+                    GloryUpdateDialog(
+                        update = pendingUpdate,
+                        isDownloading = uiState.isDownloadingUpdate,
+                        progressPercent = uiState.updateDownloadProgress,
+                        progressDetail = uiState.updateDownloadDetail,
+                        errorMessage = uiState.updateDownloadError,
+                        downloadCompleted = uiState.updateDownloadCompleted,
+                        onStartDownload = { viewModel.startUpdateDownload(openSafeExternalUrl) },
+                        onOpenDownloadUrl = openSafeExternalUrl,
+                        onDismiss = viewModel::dismissUpdateDialog
+                    )
+                }
+
+                // One-Time Server Broadcast Announcement Modal
+                val announcement = uiState.activeAnnouncement
+                if (announcement != null && pendingUpdate == null) {
+                    GloryAnnouncementDialog(
+                        announcement = announcement,
+                        onOpenActionUrl = openSafeExternalUrl,
+                        onDismiss = viewModel::dismissAnnouncementDialog
+                    )
+                }
+
+                // Concurrent Device Limit Exceeded Modal
+                val presence = uiState.presenceStatus
+                if (uiState.deviceLimitBlocked && presence != null) {
+                    GloryDeviceLimitDialog(
+                        presence = presence,
+                        onRetry = viewModel::retryAfterDeviceLimit,
+                        onDismiss = viewModel::dismissDeviceLimitDialog
+                    )
                 }
             }
         }

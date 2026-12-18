@@ -144,3 +144,76 @@ if (request.method === "POST" && url.pathname.startsWith("/api/app/usage/")) {
 
 ### نکته اختیاری برای آپدیت‌های بعدی در GitHub Secrets
 برای امضای رسمی اپلیکیشن با کلید اختصاصی خودتان، می‌توانید کلید `.jks` خود را در GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) ثبت کنید. در غیر این صورت، سیستم بیلد به‌صورت خودکار از کلید ثابت پروژه استفاده می‌کند تا تمام نسخه‌های بعدی **بدون نیاز به حذف نسخه قبلی** مستقیم روی گوشی آپدیت شوند.
+
+---
+
+## ۴. محدودیت کاربر همزمان و وضعیت آنلاین/آفلاین + آی‌پی (`POST /api/app/presence/:token`)
+
+اپلیکیشن‌های **ویندوز و اندروید** بلافاصله هنگام باز شدن (`online`)، به‌صورت دوره‌ای هر ۴ دقیقه (`heartbeat`) و هنگام بسته شدن/خروج (`offline`) درخواست زیر را ارسال می‌کنند:
+
+```json
+{
+  "action": "online",
+  "deviceId": "android-8f12a9c4b1e034d2",
+  "deviceName": "Samsung SM-S918B",
+  "platform": "android",
+  "appVersion": "2.0.0",
+  "vpnConnected": true,
+  "ts": 1765000000000
+}
+```
+
+### پاسخ پنل (مجاز یا تکمیل ظرفیت):
+```json
+{
+  "status": "ok",
+  "allowed": true,
+  "maxDevices": 2,
+  "onlineCount": 1,
+  "clientIp": "185.x.x.x",
+  "activeDevices": [
+    {
+      "deviceId": "android-8f12a9c4b1e034d2",
+      "deviceName": "Samsung SM-S918B",
+      "platform": "android",
+      "ip": "185.x.x.x",
+      "lastSeen": 1765000000000
+    }
+  ]
+}
+```
+اگر تعداد دستگاه‌ها بیش از `maxDevices` باشد، پنل با `allowed: false` و `status: "limit_exceeded"` (یا HTTP `403`/`429`) پاسخ می‌دهد و اپ بلافاصله تونل VPN را قطع کرده و لیست دستگاه‌های فعال و آی‌پی آن‌ها را نمایش می‌دهد.
+
+---
+
+## ۵. بروزرسانی درون‌برنامه‌ای و پیام یک‌بارمصرف + نوتیفیکیشن (`GET /api/app/meta`)
+
+اپلیکیشن‌های ویندوز و اندروید هنگام ورود یا کلیک روی «بررسی بروزرسانی» آدرس زیر را می‌خوانند (همچنین این دو فیلد می‌توانند داخل پاسخ `/api/app/check/:token` هم قرار بگیرند):
+
+```
+GET https://<YOUR_PANEL_DOMAIN>/api/app/meta?platform=android|windows&version=2.0.0&versionCode=2&token=<TOKEN>
+```
+
+### پاسخ مورد انتظار:
+```json
+{
+  "update": {
+    "version": "2.1.0",
+    "versionCode": 3,
+    "downloadUrl": "https://github.com/YOUR_USER/YOUR_REPO/releases/download/v2.1.0/GloryVPN-Android-universal.apk",
+    "changelog": "• بهبود سرعت اتصال\n• رفع باگ‌های جزئی",
+    "force": false
+  },
+  "announcement": {
+    "id": "msg-2026-12-18-01",
+    "title": "اطلاعیه مهم سرورها",
+    "body": "سرورهای جدید آلمان و فنلاند به اشتراک شما اضافه شد.",
+    "actionLabel": "مشاهده کانال",
+    "actionUrl": "https://t.me/example",
+    "notify": true
+  }
+}
+```
+- **پیام یک‌بارمصرف**: هر پیام با یک `id` یکتا شناخته می‌شود؛ اپ هر `id` را فقط **یک بار** پس از ورود نمایش می‌دهد (و در صورت `notify: true` نوتیفیکیشن سیستم هم ارسال می‌کند) و سپس آن را در حافظه محلی ذخیره می‌کند تا دیگر تکرار نشود.
+- **آپدیت درون‌برنامه‌ای**: لینک `downloadUrl` باید `https://` معتبر باشد؛ ویندوز فایل Setup/ZIP را دانلود و اجرا می‌کند و اندروید فایل `.apk` را با نوار پیشرفت دانلود کرده و مستقیم به نصب‌کننده سیستم می‌دهد.
+

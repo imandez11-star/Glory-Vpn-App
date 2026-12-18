@@ -121,6 +121,7 @@ fun DashboardScreen(
     onToggleLanguage: () -> Unit,
     onToggleTheme: () -> Unit,
     onNavigate: (DashboardDestination) -> Unit,
+    onCheckUpdates: () -> Unit,
     onCopySubLink: (String) -> Unit,
     onDismissBanner: () -> Unit,
     onLogoutConfirmed: () -> Unit
@@ -148,6 +149,8 @@ fun DashboardScreen(
                 splitConfig = uiState.splitTunnelConfig,
                 hasLogErrors = hasLogErrors,
                 appVersionText = uiState.appVersionText,
+                presenceStatus = uiState.presenceStatus,
+                isCheckingUpdates = uiState.isCheckingUpdates,
                 onCopySubLink = {
                     clipboard.setText(AnnotatedString(subscription.subUrl))
                     onCopySubLink(strings.linkCopiedToast)
@@ -161,6 +164,10 @@ fun DashboardScreen(
                 onOpenLogs = {
                     scope.launch { drawerState.close() }
                     onNavigate(DashboardDestination.LOGS)
+                },
+                onCheckUpdates = {
+                    scope.launch { drawerState.close() }
+                    onCheckUpdates()
                 },
                 onToggleTheme = onToggleTheme,
                 onToggleLanguage = onToggleLanguage,

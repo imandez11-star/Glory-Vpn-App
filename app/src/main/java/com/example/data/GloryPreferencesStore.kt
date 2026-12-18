@@ -42,6 +42,8 @@ class GloryPreferencesStore(private val context: Context) {
         val AUTO_BEST_SERVER = booleanPreferencesKey("auto_best_server")
         val BYPASS_IRAN = booleanPreferencesKey("bypass_iran_enabled")
         val PINNED_SERVER_KEYS = stringSetPreferencesKey("pinned_server_keys")
+        val SEEN_ANNOUNCEMENT_IDS = stringSetPreferencesKey("seen_announcement_ids")
+        val MAX_DEVICES = intPreferencesKey("saved_max_devices")
         val PENDING_TRAFFIC_TX = longPreferencesKey("pending_traffic_tx_bytes")
         val PENDING_TRAFFIC_RX = longPreferencesKey("pending_traffic_rx_bytes")
         val SPLIT_ENABLED = booleanPreferencesKey("split_tunnel_enabled")
@@ -67,6 +69,7 @@ class GloryPreferencesStore(private val context: Context) {
                 panelOrigin = origin,
                 token = token,
                 brandName = prefs[Keys.BRAND_NAME] ?: "GLORY VPN",
+                maxDevices = prefs[Keys.MAX_DEVICES] ?: 0,
                 lastSyncedAt = prefs[Keys.LAST_SYNCED_AT] ?: System.currentTimeMillis()
             )
         } else {
@@ -97,6 +100,7 @@ class GloryPreferencesStore(private val context: Context) {
             autoBestServer = prefs[Keys.AUTO_BEST_SERVER] ?: true,
             bypassIran = prefs[Keys.BYPASS_IRAN] ?: true,
             pinnedServerKeys = prefs[Keys.PINNED_SERVER_KEYS] ?: emptySet(),
+            seenAnnouncementIds = prefs[Keys.SEEN_ANNOUNCEMENT_IDS] ?: emptySet(),
             pendingTrafficTxBytes = prefs[Keys.PENDING_TRAFFIC_TX] ?: 0L,
             pendingTrafficRxBytes = prefs[Keys.PENDING_TRAFFIC_RX] ?: 0L,
             splitTunnelConfig = SplitTunnelConfig(
@@ -126,6 +130,7 @@ class GloryPreferencesStore(private val context: Context) {
                 prefs.remove(Keys.EXPIRE_AT)
             }
             prefs[Keys.BRAND_NAME] = subscription.brandName
+            prefs[Keys.MAX_DEVICES] = subscription.maxDevices
             prefs[Keys.LAST_SYNCED_AT] = subscription.lastSyncedAt
             prefs[Keys.RAW_NODES_PAYLOAD] = rawNodesPayload
             if (selectedServerId != null) {
@@ -155,6 +160,12 @@ class GloryPreferencesStore(private val context: Context) {
     suspend fun savePinnedServerKeys(keys: Set<String>) {
         context.gloryDataStore.edit { prefs ->
             prefs[Keys.PINNED_SERVER_KEYS] = keys
+        }
+    }
+
+    suspend fun saveSeenAnnouncementIds(ids: Set<String>) {
+        context.gloryDataStore.edit { prefs ->
+            prefs[Keys.SEEN_ANNOUNCEMENT_IDS] = ids.toList().takeLast(60).toSet()
         }
     }
 
@@ -205,6 +216,7 @@ class GloryPreferencesStore(private val context: Context) {
             prefs.remove(Keys.USED_BYTES)
             prefs.remove(Keys.EXPIRE_AT)
             prefs.remove(Keys.BRAND_NAME)
+            prefs.remove(Keys.MAX_DEVICES)
             prefs.remove(Keys.LAST_SYNCED_AT)
             prefs.remove(Keys.RAW_NODES_PAYLOAD)
             prefs.remove(Keys.SELECTED_SERVER_ID)

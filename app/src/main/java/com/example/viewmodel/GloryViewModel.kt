@@ -52,6 +52,11 @@ import android.net.TrafficStats
 import android.os.Process
 import android.provider.Settings
 import com.example.data.UsageSyncResult
+import com.example.util.AppUpdateInfo
+import com.example.util.GloryServerExtras
+import com.example.util.PresenceStatus
+import com.example.util.ServerAnnouncementInfo
+import java.io.File
 import java.util.UUID
 
 data class GloryUiState(
@@ -66,6 +71,7 @@ data class GloryUiState(
     val autoBestServer: Boolean = true,
     val bypassIran: Boolean = true,
     val pinnedServerKeys: Set<String> = emptySet(),
+    val seenAnnouncementIds: Set<String> = emptySet(),
     val pendingTrafficTxBytes: Long = 0L,
     val pendingTrafficRxBytes: Long = 0L,
     val sessionTrafficBytes: Long = 0L,
@@ -79,7 +85,17 @@ data class GloryUiState(
     val installedApps: List<InstalledAppItem> = emptyList(),
     val isLoadingApps: Boolean = false,
     val logs: List<AppLogEntry> = emptyList(),
-    val appVersionText: String = "2.0.0"
+    val appVersionText: String = "2.0.0",
+    val presenceStatus: PresenceStatus? = null,
+    val deviceLimitBlocked: Boolean = false,
+    val pendingUpdate: AppUpdateInfo? = null,
+    val isCheckingUpdates: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Int = 0,
+    val updateDownloadDetail: String? = null,
+    val updateDownloadError: String? = null,
+    val updateDownloadCompleted: Boolean = false,
+    val activeAnnouncement: ServerAnnouncementInfo? = null
 ) {
     val selectedServer: ServerNode?
         get() = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
@@ -101,15 +117,50 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     private var timerJob: Job? = null
     private var pingAllJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var lastUidTxBytes: Long = -1L
     private var lastUidRxBytes: Long = -1L
     private var activeBatchId: String = UUID.randomUUID().toString()
     private var usageEndpointBackoffUntilMs: Long = 0L
+    private var presenceEndpointBackoffUntilMs: Long = 0L
+    private var metaEndpointBackoffUntilMs: Long = 0L
+    private var lastPresenceHeartbeatMs: Long = 0L
     private var lastUsageSyncMs: Long = 0L
     private var lastTrafficPersistMs: Long = 0L
     private var isSyncingUsage: Boolean = false
+    @Volatile
+    private var isAppInForeground: Boolean = true
     private val logIdCounter = AtomicLong(1L)
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    private val localVersionName: String by lazy {
+        try {
+            application.packageManager.getPackageInfo(application.packageName, 0).versionName ?: "2.0.0"
+        } catch (_: Throwable) {
+            "2.0.0"
+        }
+    }
+
+    private val localVersionCode: Int by lazy {
+        try {
+            val pInfo = application.packageManager.getPackageInfo(application.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode.toInt()
+            else @Suppress("DEPRECATION") pInfo.versionCode
+        } catch (_: Throwable) {
+            2
+        }
+    }
+
+    private val deviceDisplayName: String by lazy {
+        val m = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        when {
+            model.startsWith(m, ignoreCase = true) -> model
+            m.isNotBlank() && model.isNotBlank() -> "$m $model"
+            model.isNotBlank() -> model
+            else -> "Android Device"
+        }.take(48)
+    }
 
     private val stableDeviceId: String by lazy {
         try {
@@ -179,17 +230,20 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     startTimer(tunnel.startedAtMs)
+                    reportPresenceAsync(action = "online", vpnConnected = true)
                 } else {
                     stopTimer()
                     val err = tunnel.lastError
                     if (!err.isNullOrBlank()) {
                         appendLog("VPN", "Tunnel failed: $err", LogLevel.ERROR)
                     }
+                    var transitionedFromActive = false
                     _uiState.update { current ->
                         if (current.connectionState is ConnectionState.Connected ||
                             current.connectionState is ConnectionState.Disconnecting ||
                             (!err.isNullOrBlank() && current.connectionState is ConnectionState.Connecting)
                         ) {
+                            transitionedFromActive = true
                             if (err.isNullOrBlank()) {
                                 appendLog("VPN", "Tunnel disconnected", LogLevel.INFO)
                             }
@@ -202,6 +256,13 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             current
                         }
+                    }
+                    if (transitionedFromActive) {
+                        reportPresenceAsync(
+                            action = if (isAppInForeground) "online" else "offline",
+                            vpnConnected = false,
+                            force = true
+                        )
                     }
                 }
             }
@@ -218,6 +279,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     autoBestServer = saved.autoBestServer,
                     bypassIran = saved.bypassIran,
                     pinnedServerKeys = saved.pinnedServerKeys,
+                    seenAnnouncementIds = saved.seenAnnouncementIds,
                     pendingTrafficTxBytes = saved.pendingTrafficTxBytes,
                     pendingTrafficRxBytes = saved.pendingTrafficRxBytes,
                     splitTunnelConfig = saved.splitTunnelConfig
@@ -261,6 +323,9 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     if (saved.pendingTrafficTxBytes + saved.pendingTrafficRxBytes > 0L) {
                         syncPendingTrafficToPanel(force = true)
                     }
+                    reportPresenceAsync(action = "online", vpnConnected = GloryVpnService.activeTunnel.value.isRunning, force = true)
+                    applyServerMeta(result.embeddedUpdate, result.embeddedAnnouncement)
+                    checkServerMeta(manual = false)
                 }
 
                 is VerificationResult.Rejected -> {
@@ -377,6 +442,9 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     testAllServerPings(autoSelectFastest = _uiState.value.autoBestServer)
+                    reportPresenceAsync(action = "online", vpnConnected = false, force = true)
+                    applyServerMeta(result.embeddedUpdate, result.embeddedAnnouncement)
+                    checkServerMeta(manual = false)
                 }
 
                 is VerificationResult.Rejected -> {
@@ -439,6 +507,13 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     testAllServerPings(autoSelectFastest = _uiState.value.autoBestServer)
                     syncPendingTrafficToPanel(force = true)
+                    reportPresenceAsync(
+                        action = "online",
+                        vpnConnected = _uiState.value.connectionState is ConnectionState.Connected,
+                        force = true
+                    )
+                    applyServerMeta(result.embeddedUpdate, result.embeddedAnnouncement)
+                    checkServerMeta(manual = false)
                 }
 
                 is VerificationResult.Rejected -> {
@@ -697,6 +772,12 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     bannerMessage = null
                 )
             }
+            // Enforce concurrent device limit before starting VPN tunnel
+            val allowed = checkPresenceBeforeConnect()
+            if (!allowed) {
+                _uiState.update { it.copy(connectionState = ConnectionState.Disconnected) }
+                return@launch
+            }
             appendLog("VPN", "Connecting to ${server.remark} (${server.protocol.label})...", LogLevel.INFO)
             val ping = repository.measureTcpLatency(server.host, server.port)
             _uiState.update { st ->
@@ -834,7 +915,19 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        val currentSub = _uiState.value.subscription
         viewModelScope.launch {
+            if (currentSub != null) {
+                repository.reportPresence(
+                    panelOrigin = currentSub.panelOrigin,
+                    token = currentSub.token,
+                    action = "offline",
+                    deviceId = stableDeviceId,
+                    deviceName = deviceDisplayName,
+                    appVersion = localVersionName,
+                    vpnConnected = false
+                )
+            }
             stopVpnService()
             preferencesStore.clearSession()
             appendLog("AUTH", "Signed out of subscription", LogLevel.INFO)
@@ -848,7 +941,9 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     connectionState = ConnectionState.Disconnected,
                     elapsedSeconds = 0L,
                     loginLinkInput = "",
-                    bannerMessage = null
+                    bannerMessage = null,
+                    presenceStatus = null,
+                    deviceLimitBlocked = false
                 )
             }
         }
@@ -966,6 +1061,12 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     syncPendingTrafficToPanel(force = false)
                 }
 
+                // Periodic 4-minute presence heartbeat while tunnel is active
+                if (now - lastPresenceHeartbeatMs >= 240_000L) {
+                    lastPresenceHeartbeatMs = now
+                    reportPresenceAsync(action = "heartbeat", vpnConnected = true)
+                }
+
                 // Local quota enforcement if panel provided a finite totalGB limit
                 if (sub != null && !sub.isUnlimitedQuota && st.effectiveUsedBytes >= sub.totalBytes) {
                     val msg = stringsFor(st.language).quotaExceededMessage
@@ -1065,6 +1166,251 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onAppForegrounded() {
+        isAppInForeground = true
+        if (_uiState.value.authState is AuthState.Authenticated) {
+            reportPresenceAsync(
+                action = "online",
+                vpnConnected = _uiState.value.connectionState is ConnectionState.Connected,
+                force = true
+            )
+        }
+    }
+
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        val isVpnActive = _uiState.value.connectionState is ConnectionState.Connected ||
+            GloryVpnService.activeTunnel.value.isRunning
+        if (_uiState.value.authState is AuthState.Authenticated && !isVpnActive) {
+            reportPresenceAsync(action = "offline", vpnConnected = false, force = true)
+        }
+    }
+
+    private suspend fun checkPresenceBeforeConnect(): Boolean {
+        val sub = _uiState.value.subscription ?: return true
+        val now = System.currentTimeMillis()
+        if (now < presenceEndpointBackoffUntilMs) return true
+        val res = repository.reportPresence(
+            panelOrigin = sub.panelOrigin,
+            token = sub.token,
+            action = "online",
+            deviceId = stableDeviceId,
+            deviceName = deviceDisplayName,
+            appVersion = localVersionName,
+            vpnConnected = true
+        ) ?: return true
+        if (res.endpointNotEnabled) {
+            presenceEndpointBackoffUntilMs = now + 15 * 60_000L
+            return true
+        }
+        lastPresenceHeartbeatMs = now
+        _uiState.update {
+            it.copy(
+                presenceStatus = res,
+                deviceLimitBlocked = !res.allowed
+            )
+        }
+        if (!res.allowed) {
+            appendLog("LIMIT", res.reason ?: "Concurrent device limit exceeded", LogLevel.ERROR)
+            return false
+        }
+        return true
+    }
+
+    fun reportPresenceAsync(action: String, vpnConnected: Boolean, force: Boolean = false) {
+        val sub = _uiState.value.subscription ?: return
+        val now = System.currentTimeMillis()
+        if (!force && action != "offline" && now < presenceEndpointBackoffUntilMs) return
+        viewModelScope.launch {
+            val res = repository.reportPresence(
+                panelOrigin = sub.panelOrigin,
+                token = sub.token,
+                action = action,
+                deviceId = stableDeviceId,
+                deviceName = deviceDisplayName,
+                appVersion = localVersionName,
+                vpnConnected = vpnConnected
+            ) ?: return@launch
+            if (res.endpointNotEnabled) {
+                presenceEndpointBackoffUntilMs = System.currentTimeMillis() + 15 * 60_000L
+                return@launch
+            }
+            lastPresenceHeartbeatMs = System.currentTimeMillis()
+            _uiState.update {
+                it.copy(
+                    presenceStatus = res,
+                    deviceLimitBlocked = if (action == "offline") false else !res.allowed
+                )
+            }
+            if (!res.allowed && action != "offline") {
+                appendLog("LIMIT", res.reason ?: "Concurrent device limit exceeded", LogLevel.ERROR)
+                stopVpnService()
+            } else if (res.clientIp.isNotBlank() && action == "online") {
+                appendLog("PRESENCE", "Online (${res.onlineCount}/${if (res.maxDevices > 0) res.maxDevices else "∞"}) • IP: ${res.clientIp}", LogLevel.INFO)
+            }
+        }
+    }
+
+    fun retryAfterDeviceLimit() {
+        _uiState.update { it.copy(deviceLimitBlocked = false) }
+        reportPresenceAsync(
+            action = "online",
+            vpnConnected = _uiState.value.connectionState is ConnectionState.Connected,
+            force = true
+        )
+    }
+
+    fun dismissDeviceLimitDialog() {
+        _uiState.update { it.copy(deviceLimitBlocked = false) }
+    }
+
+    fun checkServerMeta(manual: Boolean = false) {
+        val sub = _uiState.value.subscription ?: return
+        val now = System.currentTimeMillis()
+        if (!manual && now < metaEndpointBackoffUntilMs) return
+        if (_uiState.value.isCheckingUpdates) return
+        viewModelScope.launch {
+            if (manual) {
+                _uiState.update { it.copy(isCheckingUpdates = true) }
+            }
+            val meta = repository.fetchAppMeta(
+                panelOrigin = sub.panelOrigin,
+                token = sub.token,
+                appVersion = localVersionName,
+                versionCode = localVersionCode
+            )
+            if (meta.endpointNotEnabled) {
+                metaEndpointBackoffUntilMs = System.currentTimeMillis() + 15 * 60_000L
+            }
+            val hasNewUpdate = applyServerMeta(meta.update, meta.announcement)
+            if (manual) {
+                val strings = stringsFor(_uiState.value.language)
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdates = false,
+                        bannerMessage = if (!hasNewUpdate) strings.appUpToDateToast else it.bannerMessage,
+                        isBannerError = false
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyServerMeta(update: AppUpdateInfo?, announcement: ServerAnnouncementInfo?): Boolean {
+        var foundUpdate = false
+        if (update != null && GloryServerExtras.isNewerVersion(
+                remoteVersion = update.version,
+                remoteVersionCode = update.versionCode,
+                localVersion = localVersionName,
+                localVersionCode = localVersionCode
+            )
+        ) {
+            foundUpdate = true
+            appendLog("UPDATE", "New version available: v${update.version}", LogLevel.INFO)
+            _uiState.update {
+                it.copy(
+                    pendingUpdate = update,
+                    updateDownloadError = null,
+                    updateDownloadCompleted = false,
+                    updateDownloadProgress = 0
+                )
+            }
+        }
+
+        if (announcement != null && announcement.id !in _uiState.value.seenAnnouncementIds) {
+            val nextSeen = _uiState.value.seenAnnouncementIds + announcement.id
+            _uiState.update {
+                it.copy(
+                    seenAnnouncementIds = nextSeen,
+                    activeAnnouncement = announcement
+                )
+            }
+            viewModelScope.launch {
+                preferencesStore.saveSeenAnnouncementIds(nextSeen)
+            }
+            if (announcement.notify) {
+                GloryServerExtras.postAnnouncementNotification(getApplication(), announcement)
+            }
+            appendLog("MSG", "Server announcement received: ${announcement.title}", LogLevel.INFO)
+        }
+        return foundUpdate
+    }
+
+    fun startUpdateDownload(onReadyToOpenUrl: (String) -> Unit) {
+        val update = _uiState.value.pendingUpdate ?: return
+        if (_uiState.value.isDownloadingUpdate) return
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = 0,
+                    updateDownloadDetail = null,
+                    updateDownloadError = null,
+                    updateDownloadCompleted = false
+                )
+            }
+            val destFile = File(getApplication<Application>().cacheDir, "updates/gloryvpn-update.apk")
+            val result = repository.downloadUpdateFile(
+                url = update.downloadUrl,
+                destFile = destFile
+            ) { pct, downloaded, total ->
+                val dlMb = String.format(Locale.US, "%.1f MB", downloaded / (1024.0 * 1024.0))
+                val detail = if (total > 0L) {
+                    val totMb = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0))
+                    "$pct% • $dlMb / $totMb"
+                } else {
+                    dlMb
+                }
+                _uiState.update {
+                    it.copy(
+                        updateDownloadProgress = pct,
+                        updateDownloadDetail = detail
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    appendLog("UPDATE", "Downloaded v${update.version} update package", LogLevel.SUCCESS)
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 100,
+                            updateDownloadCompleted = true
+                        )
+                    }
+                    onReadyToOpenUrl(update.downloadUrl)
+                },
+                onFailure = { err ->
+                    appendLog("UPDATE", "Update download failed: ${err.message}", LogLevel.ERROR)
+                    _uiState.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadError = err.localizedMessage ?: "Download failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        val upd = _uiState.value.pendingUpdate
+        if (upd != null && upd.force) return
+        updateDownloadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                pendingUpdate = null,
+                isDownloadingUpdate = false,
+                updateDownloadError = null
+            )
+        }
+    }
+
+    fun dismissAnnouncementDialog() {
+        _uiState.update { it.copy(activeAnnouncement = null) }
+    }
+
     private fun safeUidTx(uid: Int): Long = try {
         TrafficStats.getUidTxBytes(uid).takeIf { it != TrafficStats.UNSUPPORTED.toLong() } ?: -1L
     } catch (_: Throwable) {
@@ -1087,6 +1433,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         stopTimer()
         pingAllJob?.cancel()
+        updateDownloadJob?.cancel()
         super.onCleared()
     }
 }

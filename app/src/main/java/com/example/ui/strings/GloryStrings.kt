@@ -103,7 +103,24 @@ data class GloryStrings(
     val unpinServerAction: String,
     val sessionTrafficLabel: String,
     val localTrackingNote: String,
-    val quotaExceededMessage: String
+    val quotaExceededMessage: String,
+    val onlineDevicesLabel: String,
+    val clientIpLabel: String,
+    val checkUpdatesAction: String,
+    val checkingUpdatesLabel: String,
+    val appUpToDateToast: String,
+    val updateAvailableTitle: String,
+    val updateDownloadAction: String,
+    val updateDownloadingLabel: String,
+    val updateOpenDownloadAction: String,
+    val updateLaterAction: String,
+    val updateForcedNote: String,
+    val announcementDefaultTitle: String,
+    val announcementOkAction: String,
+    val deviceLimitTitle: String,
+    val deviceLimitDefaultReason: String,
+    val deviceLimitActiveListLabel: String,
+    val retryAction: String
 )
 
 val PersianStrings = GloryStrings(
@@ -205,7 +222,24 @@ val PersianStrings = GloryStrings(
     unpinServerAction = "حذف از پین",
     sessionTrafficLabel = "مصرف نشست",
     localTrackingNote = "محاسبه دقیق در دستگاه",
-    quotaExceededMessage = "حجم اشتراک شما به پایان رسیده است."
+    quotaExceededMessage = "حجم اشتراک شما به پایان رسیده است.",
+    onlineDevicesLabel = "دستگاه‌های آنلاین",
+    clientIpLabel = "آی‌پی اتصال",
+    checkUpdatesAction = "بررسی بروزرسانی جدید",
+    checkingUpdatesLabel = "در حال بررسی...",
+    appUpToDateToast = "شما از آخرین نسخه Glory VPN استفاده می‌کنید.",
+    updateAvailableTitle = "نسخه جدید Glory VPN منتشر شد",
+    updateDownloadAction = "دانلود و نصب آپدیت",
+    updateDownloadingLabel = "در حال دانلود بروزرسانی...",
+    updateOpenDownloadAction = "باز کردن صفحه نصب / دانلود",
+    updateLaterAction = "بعداً",
+    updateForcedNote = "این بروزرسانی ضروری است و برای ادامه اتصال باید نصب شود.",
+    announcementDefaultTitle = "پیام مدیریت Glory VPN",
+    announcementOkAction = "متوجه شدم",
+    deviceLimitTitle = "محدودیت تعداد کاربر همزمان",
+    deviceLimitDefaultReason = "تعداد دستگاه‌های متصل با این اشتراک به حداکثر مجاز رسیده است. یکی از دستگاه‌های دیگر را ببندید و دوباره تلاش کنید.",
+    deviceLimitActiveListLabel = "دستگاه‌های فعال روی این اشتراک:",
+    retryAction = "تلاش مجدد"
 )
 
 val EnglishStrings = GloryStrings(
@@ -307,7 +341,24 @@ val EnglishStrings = GloryStrings(
     unpinServerAction = "Unpin server",
     sessionTrafficLabel = "Session",
     localTrackingNote = "Measured accurately on device",
-    quotaExceededMessage = "Your subscription data quota has been reached."
+    quotaExceededMessage = "Your subscription data quota has been reached.",
+    onlineDevicesLabel = "Online Devices",
+    clientIpLabel = "Client IP",
+    checkUpdatesAction = "Check for Updates",
+    checkingUpdatesLabel = "Checking...",
+    appUpToDateToast = "You are already on the latest version of Glory VPN.",
+    updateAvailableTitle = "New Glory VPN Update Available",
+    updateDownloadAction = "Download Update",
+    updateDownloadingLabel = "Downloading update...",
+    updateOpenDownloadAction = "Open Download / Install",
+    updateLaterAction = "Later",
+    updateForcedNote = "This update is required to continue using Glory VPN.",
+    announcementDefaultTitle = "Server Announcement",
+    announcementOkAction = "Got it",
+    deviceLimitTitle = "Concurrent Device Limit Reached",
+    deviceLimitDefaultReason = "Maximum concurrent devices are currently online on this subscription. Close another device and retry.",
+    deviceLimitActiveListLabel = "Currently active devices:",
+    retryAction = "Retry"
 )
 
 fun stringsFor(language: AppLanguage): GloryStrings = when (language) {

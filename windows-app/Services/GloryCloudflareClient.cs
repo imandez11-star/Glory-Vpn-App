@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +12,8 @@ public sealed record CheckSubscriptionResult(
     bool IsRejected,
     SubscriptionInfo? Subscription,
     List<ServerNode> Servers,
+    AppUpdateInfo? Update,
+    ServerAnnouncementInfo? Announcement,
     string? ErrorMessage
 );
 
@@ -24,12 +27,18 @@ public sealed record UsageSyncResult(
     string? Message
 );
 
+public sealed record AppMetaResult(
+    AppUpdateInfo? Update,
+    ServerAnnouncementInfo? Announcement
+);
+
 public sealed class GloryCloudflareClient
 {
     private static readonly Regex SafeTokenRegex = new(@"^[A-Za-z0-9_-]{3,128}$", RegexOptions.Compiled);
     private static readonly Regex Private172Regex = new(@"^172\.(1[6-9]|2[0-9]|3[0-1])\.", RegexOptions.Compiled);
 
     private readonly HttpClient _http;
+    private readonly HttpClient _downloadHttp;
 
     public GloryCloudflareClient()
     {
@@ -44,6 +53,17 @@ public sealed class GloryCloudflareClient
             Timeout = TimeSpan.FromSeconds(15)
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("GloryVPN-Windows/2.0");
+
+        _downloadHttp = new HttpClient(new HttpClientHandler
+        {
+            UseProxy = false,
+            AllowAutoRedirect = true,
+            MaxAutomaticRedirections = 5
+        })
+        {
+            Timeout = TimeSpan.FromMinutes(15)
+        };
+        _downloadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GloryVPN-Windows-Updater/2.0");
     }
 
     public static PanelLinkParts? ParsePanelLink(string rawInput)
@@ -88,6 +108,15 @@ public sealed class GloryCloudflareClient
         };
     }
 
+    public static bool IsSafeHttpsPublicUrl(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)) return false;
+        var host = uri.Host.Trim('[', ']').ToLowerInvariant();
+        return !string.IsNullOrWhiteSpace(host) && !IsPrivateOrLoopbackHost(host);
+    }
+
     private static bool IsPrivateOrLoopbackHost(string host)
     {
         return host == "localhost" ||
@@ -125,22 +154,20 @@ public sealed class GloryCloudflareClient
                 {
                     var reason = TryGetString(root, "reason");
                     if (!string.IsNullOrWhiteSpace(reason))
-                        return new CheckSubscriptionResult(false, true, null, new(), reason);
+                        return new CheckSubscriptionResult(false, true, null, new(), null, null, reason);
                     if ((int)resp.StatusCode is 403 or 404)
-                        return new CheckSubscriptionResult(false, true, null, new(), "اشتراک معتبر نیست یا منقضی شده است.");
-                    return new CheckSubscriptionResult(false, false, null, new(), $"HTTP {(int)resp.StatusCode}");
+                        return new CheckSubscriptionResult(false, true, null, new(), null, null, "اشتراک معتبر نیست یا منقضی شده است.");
+                    return new CheckSubscriptionResult(false, false, null, new(), null, null, $"HTTP {(int)resp.StatusCode}");
                 }
 
                 if (root == null || !string.Equals(TryGetString(root, "status"), "ok", StringComparison.OrdinalIgnoreCase))
                 {
                     var reason = TryGetString(root, "reason") ?? "پاسخ نامعتبر از پنل دریافت شد.";
-                    return new CheckSubscriptionResult(false, true, null, new(), reason);
+                    return new CheckSubscriptionResult(false, true, null, new(), null, null, reason);
                 }
 
                 var subUrlRaw = TryGetString(root, "subUrl");
-                var canonicalSub = (!string.IsNullOrWhiteSpace(subUrlRaw) && subUrlRaw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                    ? subUrlRaw
-                    : parts.CanonicalSubUrl;
+                var canonicalSub = IsSafeHttpsPublicUrl(subUrlRaw) ? subUrlRaw! : parts.CanonicalSubUrl;
 
                 var username = TryGetString(root, "username")
                     ?? TryGetString(root, "name")
@@ -154,8 +181,8 @@ public sealed class GloryCloudflareClient
                 );
                 var totalGB = TryGetDouble(root, "totalGB");
                 var usedBytes = Math.Max(0L, TryGetLong(root, "usedBytes"));
+                var maxDevices = TryGetInt(root, "maxDevices");
 
-                // Extract servers from /api/app/check OR fetch /sub/{token}
                 var servers = new List<ServerNode>();
                 if (root.Value.TryGetProperty("servers", out var serversEl) && serversEl.ValueKind == JsonValueKind.Array)
                 {
@@ -163,18 +190,13 @@ public sealed class GloryCloudflareClient
                     foreach (var item in serversEl.EnumerateArray())
                     {
                         if (item.ValueKind == JsonValueKind.String)
-                        {
                             lines.AppendLine(item.GetString());
-                        }
                         else if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("uri", out var u))
-                        {
                             lines.AppendLine(u.GetString());
-                        }
                     }
                     servers = ProxyLinkParser.DecodeSubscriptionBody(lines.ToString());
                 }
 
-                // Always pull /sub/{token} if servers list was empty (and read subscription-userinfo header if needed)
                 if (servers.Count == 0)
                 {
                     using var subResp = await _http.GetAsync(canonicalSub, ct);
@@ -199,16 +221,168 @@ public sealed class GloryCloudflareClient
                     ExpireAtMs = expireAtMs,
                     DaysLeft = daysLeft,
                     TotalGB = totalGB,
-                    UsedBytes = usedBytes
+                    UsedBytes = usedBytes,
+                    MaxDevices = maxDevices
                 };
 
-                return new CheckSubscriptionResult(true, false, info, servers, null);
+                var embeddedUpdate = ParseUpdateObject(root.Value, "windowsUpdate") ?? ParseUpdateObject(root.Value, "update");
+                var embeddedAnnouncement = ParseAnnouncementObject(root.Value, "announcement");
+
+                return new CheckSubscriptionResult(true, false, info, servers, embeddedUpdate, embeddedAnnouncement, null);
             }
         }
         catch (Exception ex)
         {
-            return new CheckSubscriptionResult(false, false, null, new(), ex.Message);
+            return new CheckSubscriptionResult(false, false, null, new(), null, null, ex.Message);
         }
+    }
+
+    public async Task<PresenceResult> ReportPresenceAsync(
+        string panelOrigin,
+        string token,
+        string action,
+        string deviceId,
+        string deviceName,
+        string appVersion,
+        bool vpnConnected,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var url = $"{panelOrigin}/api/app/presence/{token}";
+            var payload = JsonSerializer.Serialize(new
+            {
+                action,
+                deviceId,
+                deviceName,
+                platform = "windows",
+                appVersion,
+                vpnConnected,
+                ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            });
+
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var resp = await _http.PostAsync(url, content, ct);
+            var code = (int)resp.StatusCode;
+            if (code is 404 or 405 or 501)
+            {
+                return new PresenceResult { IsOk = false, EndpointNotEnabled = true, Allowed = true };
+            }
+
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            JsonDocument? doc = null;
+            try { if (!string.IsNullOrWhiteSpace(body)) doc = JsonDocument.Parse(body); } catch { }
+
+            using (doc)
+            {
+                var root = doc?.RootElement;
+                var status = TryGetString(root, "status") ?? string.Empty;
+                var allowed = !string.Equals(status, "limit_exceeded", StringComparison.OrdinalIgnoreCase) &&
+                              !string.Equals(status, "blocked", StringComparison.OrdinalIgnoreCase) &&
+                              code != 429 && code != 403;
+
+                if (root != null && root.Value.ValueKind == JsonValueKind.Object &&
+                    root.Value.TryGetProperty("allowed", out var allowedProp) &&
+                    (allowedProp.ValueKind == JsonValueKind.False || allowedProp.ValueKind == JsonValueKind.True))
+                {
+                    allowed = allowedProp.GetBoolean();
+                }
+
+                var devices = new List<ActiveDeviceInfo>();
+                if (root != null && root.Value.TryGetProperty("activeDevices", out var devArr) && devArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var d in devArr.EnumerateArray())
+                    {
+                        if (d.ValueKind != JsonValueKind.Object) continue;
+                        devices.Add(new ActiveDeviceInfo
+                        {
+                            DeviceId = TryGetString(d, "deviceId") ?? string.Empty,
+                            DeviceName = TryGetString(d, "deviceName") ?? "Device",
+                            Platform = TryGetString(d, "platform") ?? string.Empty,
+                            Ip = TryGetString(d, "ip") ?? string.Empty,
+                            LastSeenMs = TryGetLong(d, "lastSeen")
+                        });
+                    }
+                }
+
+                return new PresenceResult
+                {
+                    IsOk = true,
+                    Allowed = allowed,
+                    MaxDevices = TryGetInt(root, "maxDevices"),
+                    OnlineCount = TryGetInt(root, "onlineCount", devices.Count),
+                    ClientIp = TryGetString(root, "clientIp") ?? string.Empty,
+                    Reason = TryGetString(root, "reason"),
+                    ActiveDevices = devices
+                };
+            }
+        }
+        catch
+        {
+            return new PresenceResult { IsOk = false, Allowed = true };
+        }
+    }
+
+    public async Task<AppMetaResult> FetchAppMetaAsync(
+        string panelOrigin,
+        string token,
+        string appVersion,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var url = $"{panelOrigin}/api/app/meta?platform=windows&version={Uri.EscapeDataString(appVersion)}&token={Uri.EscapeDataString(token)}";
+            using var resp = await _http.GetAsync(url, ct);
+            if (!resp.IsSuccessStatusCode) return new AppMetaResult(null, null);
+
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(body)) return new AppMetaResult(null, null);
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var update = ParseUpdateObject(root, "update") ?? ParseUpdateObject(root, "windowsUpdate");
+            var announcement = ParseAnnouncementObject(root, "announcement");
+            return new AppMetaResult(update, announcement);
+        }
+        catch
+        {
+            return new AppMetaResult(null, null);
+        }
+    }
+
+    public async Task DownloadFileWithProgressAsync(
+        string url,
+        string destinationPath,
+        IProgress<(double Percent, long DownloadedBytes, long TotalBytes)>? progress,
+        CancellationToken ct = default)
+    {
+        if (!IsSafeHttpsPublicUrl(url))
+            throw new InvalidOperationException("فقط لینک دانلود امن https:// پذیرفته می‌شود.");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
+        var tmpPath = destinationPath + ".part";
+
+        using var resp = await _downloadHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        resp.EnsureSuccessStatusCode();
+
+        var totalBytes = resp.Content.Headers.ContentLength ?? -1L;
+        await using (var src = await resp.Content.ReadAsStreamAsync(ct))
+        await using (var dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            var buffer = new byte[81920];
+            long downloaded = 0;
+            int read;
+            while ((read = await src.ReadAsync(buffer, ct)) > 0)
+            {
+                await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+                downloaded += read;
+                var pct = totalBytes > 0 ? Math.Clamp(downloaded * 100.0 / totalBytes, 0, 100) : 0;
+                progress?.Report((pct, downloaded, totalBytes));
+            }
+        }
+
+        File.Move(tmpPath, destinationPath, overwrite: true);
+        progress?.Report((100.0, totalBytes > 0 ? totalBytes : 0, totalBytes));
     }
 
     public async Task<UsageSyncResult> ReportUsageAsync(
@@ -242,17 +416,10 @@ public sealed class GloryCloudflareClient
             var code = (int)resp.StatusCode;
 
             if (code is 404 or 405 or 501)
-            {
                 return new UsageSyncResult(false, true, false, -1, -1, false, "Endpoint not enabled");
-            }
 
             JsonDocument? doc = null;
-            try
-            {
-                if (!string.IsNullOrWhiteSpace(body))
-                    doc = JsonDocument.Parse(body);
-            }
-            catch { }
+            try { if (!string.IsNullOrWhiteSpace(body)) doc = JsonDocument.Parse(body); } catch { }
 
             using (doc)
             {
@@ -262,11 +429,8 @@ public sealed class GloryCloudflareClient
                     var reason = TryGetString(root, "reason") ?? "اشتراک نامعتبر یا غیرفعال است.";
                     return new UsageSyncResult(false, false, true, -1, -1, true, reason);
                 }
-
                 if (!resp.IsSuccessStatusCode)
-                {
                     return new UsageSyncResult(false, false, false, -1, -1, false, $"HTTP {code}");
-                }
 
                 var usedBytes = TryGetLong(root, "usedBytes", -1);
                 var totalGB = TryGetDouble(root, "totalGB", -1);
@@ -279,6 +443,45 @@ public sealed class GloryCloudflareClient
         {
             return new UsageSyncResult(false, false, false, -1, -1, false, ex.Message);
         }
+    }
+
+    private static AppUpdateInfo? ParseUpdateObject(JsonElement root, string key)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(key, out var u) || u.ValueKind != JsonValueKind.Object)
+            return null;
+        var ver = TryGetString(u, "version") ?? string.Empty;
+        var url = TryGetString(u, "downloadUrl") ?? TryGetString(u, "url") ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(ver) || !IsSafeHttpsPublicUrl(url)) return null;
+        return new AppUpdateInfo
+        {
+            Version = ver.Trim(),
+            VersionCode = TryGetInt(u, "versionCode"),
+            DownloadUrl = url.Trim(),
+            Changelog = TryGetString(u, "changelog") ?? string.Empty,
+            Force = TryGetBool(u, "force")
+        };
+    }
+
+    private static ServerAnnouncementInfo? ParseAnnouncementObject(JsonElement root, string key)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(key, out var a) || a.ValueKind != JsonValueKind.Object)
+            return null;
+        var title = TryGetString(a, "title") ?? string.Empty;
+        var body = TryGetString(a, "body") ?? TryGetString(a, "message") ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) return null;
+        var id = TryGetString(a, "id");
+        if (string.IsNullOrWhiteSpace(id)) id = $"msg_{title.GetHashCode():X}_{body.GetHashCode():X}";
+        var actionUrl = TryGetString(a, "actionUrl") ?? string.Empty;
+        if (!IsSafeHttpsPublicUrl(actionUrl)) actionUrl = string.Empty;
+        return new ServerAnnouncementInfo
+        {
+            Id = id.Trim(),
+            Title = title.Trim(),
+            Body = body.Trim(),
+            ActionLabel = TryGetString(a, "actionLabel") ?? string.Empty,
+            ActionUrl = actionUrl,
+            Notify = !a.TryGetProperty("notify", out var np) || np.ValueKind != JsonValueKind.False
+        };
     }
 
     private static void ParseUserInfoHeader(string? header, ref long usedBytes, ref double totalGB, ref long expireAtMs)
@@ -317,10 +520,8 @@ public sealed class GloryCloudflareClient
         return fallback;
     }
 
-    private static int TryGetInt(JsonElement? el, string key, int fallback = 0)
-    {
-        return (int)TryGetLong(el, key, fallback);
-    }
+    private static int TryGetInt(JsonElement? el, string key, int fallback = 0) =>
+        (int)TryGetLong(el, key, fallback);
 
     private static double TryGetDouble(JsonElement? el, string key, double fallback = 0)
     {

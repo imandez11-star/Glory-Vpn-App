@@ -1,9 +1,28 @@
 package com.v2ray.ang.glory
 
+import android.Manifest
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Base64
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.v2ray.ang.R
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -12,12 +31,57 @@ import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 
 data class GloryPanelParts(
     val origin: String,
     val token: String,
     val canonicalSubUrl: String
+)
+
+data class GloryActiveDevice(
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String,
+    val ip: String,
+    val lastSeen: Long = 0L
+)
+
+data class GloryPresenceResult(
+    val allowed: Boolean = true,
+    val status: String = "ok",
+    val maxDevices: Int = 0,
+    val onlineCount: Int = 0,
+    val clientIp: String = "",
+    val reason: String? = null,
+    val activeDevices: List<GloryActiveDevice> = emptyList(),
+    val endpointNotEnabled: Boolean = false
+)
+
+data class GloryAppUpdate(
+    val version: String,
+    val versionCode: Int,
+    val downloadUrl: String,
+    val changelog: String,
+    val force: Boolean
+)
+
+data class GloryAnnouncement(
+    val id: String,
+    val title: String,
+    val body: String,
+    val actionLabel: String?,
+    val actionUrl: String?,
+    val notify: Boolean
+)
+
+data class GloryMetaResult(
+    val update: GloryAppUpdate? = null,
+    val announcement: GloryAnnouncement? = null,
+    val endpointNotEnabled: Boolean = false,
+    val errorDetail: String? = null
 )
 
 data class GlorySubInfo(
@@ -29,14 +93,19 @@ data class GlorySubInfo(
     val subUrl: String,
     val panelOrigin: String,
     val token: String,
-    val brandName: String = "GLORY VPN"
+    val brandName: String = "GLORY VPN",
+    val maxDevices: Int = 0
 ) {
     val isUnlimitedQuota: Boolean
         get() = totalGB <= 0.0 || totalGB >= 9999.0
 }
 
 sealed class GloryCheckResult {
-    data class Ok(val info: GlorySubInfo) : GloryCheckResult()
+    data class Ok(
+        val info: GlorySubInfo,
+        val embeddedUpdate: GloryAppUpdate? = null,
+        val embeddedAnnouncement: GloryAnnouncement? = null
+    ) : GloryCheckResult()
     data class Rejected(val reason: String) : GloryCheckResult()
     data class NetworkError(val detail: String) : GloryCheckResult()
 }
@@ -70,6 +139,8 @@ object GlorySessionPrefs {
     private const val KEY_AUTO_BEST = "auto_best_server"
     private const val KEY_BYPASS_IRAN = "bypass_iran"
     private const val KEY_PINNED_SERVERS = "pinned_server_keys"
+    private const val KEY_SEEN_ANNOUNCEMENTS = "seen_announcement_ids"
+    private const val KEY_MAX_DEVICES = "max_devices"
     private const val KEY_DEVICE_ID = "glory_device_id"
     private const val KEY_SUB_ID = "v2rayng_sub_id"
 
@@ -84,6 +155,7 @@ object GlorySessionPrefs {
             .putLong(KEY_USED_BYTES, info.usedBytes)
             .putLong(KEY_EXPIRE_AT, GloryJalali.normalizeEpochMillis(info.expireAt))
             .putString(KEY_BRAND, info.brandName)
+            .putInt(KEY_MAX_DEVICES, info.maxDevices)
             .apply()
     }
 
@@ -112,7 +184,8 @@ object GlorySessionPrefs {
             subUrl = subUrl,
             panelOrigin = origin,
             token = token,
-            brandName = sp.getString(KEY_BRAND, "GLORY VPN") ?: "GLORY VPN"
+            brandName = sp.getString(KEY_BRAND, "GLORY VPN") ?: "GLORY VPN",
+            maxDevices = sp.getInt(KEY_MAX_DEVICES, 0)
         )
     }
 
@@ -195,6 +268,21 @@ object GlorySessionPrefs {
         return next
     }
 
+    fun getSeenAnnouncementIds(context: Context): Set<String> {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_SEEN_ANNOUNCEMENTS, emptySet())
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    fun markAnnouncementSeen(context: Context, id: String): Set<String> {
+        val next = (getSeenAnnouncementIds(context) + id).toList().takeLast(60).toSet()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putStringSet(KEY_SEEN_ANNOUNCEMENTS, next)
+            .apply()
+        return next
+    }
+
     fun getOrCreateDeviceId(context: Context): String {
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = sp.getString(KEY_DEVICE_ID, null)
@@ -210,6 +298,7 @@ object GlorySessionPrefs {
         val autoBest = isAutoBestServer(context)
         val bypassIran = isBypassIran(context)
         val deviceId = getOrCreateDeviceId(context)
+        val seenIds = getSeenAnnouncementIds(context)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .clear()
             .putString(KEY_LANG, lang)
@@ -217,6 +306,7 @@ object GlorySessionPrefs {
             .putBoolean(KEY_AUTO_BEST, autoBest)
             .putBoolean(KEY_BYPASS_IRAN, bypassIran)
             .putString(KEY_DEVICE_ID, deviceId)
+            .putStringSet(KEY_SEEN_ANNOUNCEMENTS, seenIds)
             .apply()
     }
 }
@@ -348,6 +438,7 @@ object GloryCloudflareClient {
                 } else 999
             }
 
+            val maxDevices = json.optInt("maxDevices", 0).coerceAtLeast(0)
             val info = GlorySubInfo(
                 username = resolvedUsername.trim(),
                 daysLeft = daysLeft,
@@ -356,9 +447,14 @@ object GloryCloudflareClient {
                 expireAt = normalizedExpire,
                 subUrl = subUrl,
                 panelOrigin = parts.origin,
-                token = parts.token
+                token = parts.token,
+                maxDevices = maxDevices
             )
-            GloryCheckResult.Ok(info)
+            GloryCheckResult.Ok(
+                info = info,
+                embeddedUpdate = parseAppUpdate(json),
+                embeddedAnnouncement = parseAnnouncement(json)
+            )
         } catch (e: Exception) {
             GloryCheckResult.NetworkError(e.localizedMessage ?: "Connection failed")
         } finally {
@@ -486,6 +582,396 @@ object GloryCloudflareClient {
             } catch (_: Exception) {
                 input
             }
+        }
+    }
+
+    fun isSafeHttpsPublicUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return false
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.trim()?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+        if (host.isBlank() || !host.contains('.')) return false
+        if (host.startsWith("[") || host.contains(':')) return false
+        return !isPrivateOrLoopbackHost(host)
+    }
+
+    fun isNewerVersion(
+        remoteVersion: String,
+        remoteVersionCode: Int,
+        localVersion: String,
+        localVersionCode: Int
+    ): Boolean {
+        if (remoteVersionCode > 0 && localVersionCode > 0) {
+            if (remoteVersionCode != localVersionCode) return remoteVersionCode > localVersionCode
+        }
+        val r = parseVersionParts(remoteVersion)
+        val l = parseVersionParts(localVersion)
+        val maxLen = maxOf(r.size, l.size)
+        for (i in 0 until maxLen) {
+            val rv = r.getOrElse(i) { 0 }
+            val lv = l.getOrElse(i) { 0 }
+            if (rv != lv) return rv > lv
+        }
+        return false
+    }
+
+    private fun parseVersionParts(raw: String): List<Int> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V").substringBefore(' ').substringBefore('-')
+        if (cleaned.isBlank()) return emptyList()
+        return cleaned.split('.').map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    }
+
+    fun parseAppUpdate(root: JSONObject?): GloryAppUpdate? {
+        if (root == null) return null
+        val obj = root.optJSONObject("androidUpdate")
+            ?: root.optJSONObject("update")
+            ?: return null
+        val version = obj.optString("version", "").trim()
+        val versionCode = obj.optInt("versionCode", 0)
+        val url = obj.optString("downloadUrl", obj.optString("url", "")).trim()
+        if (!isSafeHttpsPublicUrl(url)) return null
+        if (version.isBlank() && versionCode <= 0) return null
+        return GloryAppUpdate(
+            version = version.ifBlank { versionCode.toString() },
+            versionCode = versionCode,
+            downloadUrl = url,
+            changelog = obj.optString("changelog", obj.optString("notes", "")).trim(),
+            force = obj.optBoolean("force", false)
+        )
+    }
+
+    fun parseAnnouncement(root: JSONObject?): GloryAnnouncement? {
+        if (root == null) return null
+        val obj = root.optJSONObject("announcement")
+            ?: root.optJSONObject("message")
+            ?: return null
+        val id = obj.optString("id", "").trim()
+        val title = obj.optString("title", "").trim()
+        val body = obj.optString("body", obj.optString("text", "")).trim()
+        if (id.isBlank() || (title.isBlank() && body.isBlank())) return null
+        val rawUrl = obj.optString("actionUrl", "").trim().takeIf { it.isNotBlank() }
+        val safeUrl = rawUrl?.takeIf { isSafeHttpsPublicUrl(it) }
+        val label = obj.optString("actionLabel", "").trim().takeIf { it.isNotBlank() && safeUrl != null }
+        return GloryAnnouncement(
+            id = id,
+            title = title.ifBlank { "Glory VPN" },
+            body = body,
+            actionLabel = label,
+            actionUrl = safeUrl,
+            notify = obj.optBoolean("notify", true)
+        )
+    }
+
+    fun parsePresence(root: JSONObject): GloryPresenceResult {
+        val status = root.optString("status", "ok").trim()
+        val allowed = if (root.has("allowed")) {
+            root.optBoolean("allowed", true)
+        } else {
+            !status.equals("limit_exceeded", ignoreCase = true) && !status.equals("blocked", ignoreCase = true)
+        }
+        val list = mutableListOf<GloryActiveDevice>()
+        val arr: JSONArray? = root.optJSONArray("activeDevices")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                list += GloryActiveDevice(
+                    deviceId = item.optString("deviceId", ""),
+                    deviceName = item.optString("deviceName", item.optString("name", "Device")),
+                    platform = item.optString("platform", "unknown"),
+                    ip = item.optString("ip", ""),
+                    lastSeen = item.optLong("lastSeen", 0L)
+                )
+            }
+        }
+        return GloryPresenceResult(
+            allowed = allowed,
+            status = status,
+            maxDevices = root.optInt("maxDevices", 0),
+            onlineCount = root.optInt("onlineCount", list.size),
+            clientIp = root.optString("clientIp", root.optString("ip", "")).trim(),
+            reason = root.optString("reason", "").trim().takeIf { it.isNotBlank() },
+            activeDevices = list,
+            endpointNotEnabled = false
+        )
+    }
+
+    fun reportPresence(
+        panelOrigin: String,
+        token: String,
+        action: String,
+        deviceId: String,
+        deviceName: String,
+        appVersion: String,
+        vpnConnected: Boolean
+    ): GloryPresenceResult? {
+        val presenceUrl = "$panelOrigin/api/app/presence/$token"
+        var conn: HttpURLConnection? = null
+        return try {
+            val payload = JSONObject().apply {
+                put("action", action)
+                put("deviceId", deviceId)
+                put("deviceName", deviceName)
+                put("platform", "android")
+                put("appVersion", appVersion)
+                put("vpnConnected", vpnConnected)
+                put("ts", System.currentTimeMillis())
+            }
+            conn = (URL(presenceUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = if (action == "offline") 4500 else 10000
+                readTimeout = if (action == "offline") 4500 else 10000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "GloryVPN-Android/$appVersion")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code == 404 || code == 405 || code == 501) {
+                return GloryPresenceResult(endpointNotEnabled = true)
+            }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let { s ->
+                BufferedReader(InputStreamReader(s, Charsets.UTF_8)).use { it.readText() }
+            }.orEmpty()
+            val json = try {
+                if (body.isNotBlank()) JSONObject(body) else null
+            } catch (_: Exception) {
+                null
+            }
+            if (code == 403 || code == 429) {
+                return if (json != null) {
+                    parsePresence(json).copy(allowed = false)
+                } else {
+                    GloryPresenceResult(
+                        allowed = false,
+                        status = "limit_exceeded",
+                        reason = "تعداد دستگاه‌های مجاز این اشتراک تکمیل شده است."
+                    )
+                }
+            }
+            if (code !in 200..299 || json == null) return null
+            parsePresence(json)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun fetchAppMeta(
+        panelOrigin: String,
+        token: String,
+        appVersion: String,
+        versionCode: Int
+    ): GloryMetaResult {
+        val qVer = URLEncoder.encode(appVersion, "UTF-8")
+        val qTok = URLEncoder.encode(token, "UTF-8")
+        val metaUrl = "$panelOrigin/api/app/meta?platform=android&version=$qVer&versionCode=$versionCode&token=$qTok"
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(metaUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "GloryVPN-Android/$appVersion")
+            }
+            val code = conn.responseCode
+            if (code == 404 || code == 405 || code == 501) {
+                return GloryMetaResult(endpointNotEnabled = true)
+            }
+            if (code !in 200..299) {
+                return GloryMetaResult(errorDetail = "HTTP $code")
+            }
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val json = try {
+                if (body.isNotBlank()) JSONObject(body) else null
+            } catch (_: Exception) {
+                null
+            } ?: return GloryMetaResult()
+            GloryMetaResult(
+                update = parseAppUpdate(json),
+                announcement = parseAnnouncement(json)
+            )
+        } catch (e: Exception) {
+            GloryMetaResult(errorDetail = e.localizedMessage ?: "Connection failed")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun downloadApkWithProgress(
+        url: String,
+        destFile: File,
+        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<File> {
+        if (!isSafeHttpsPublicUrl(url)) {
+            return Result.failure(IllegalArgumentException("Invalid or insecure download URL"))
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            destFile.parentFile?.mkdirs()
+            if (destFile.exists()) destFile.delete()
+            var currentUrl = url
+            var redirects = 0
+            while (redirects < 5) {
+                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 15000
+                    readTimeout = 45000
+                    setRequestProperty("User-Agent", "GloryVPN-Android-Updater/2.0")
+                }
+                val code = conn.responseCode
+                if (code in 301..308) {
+                    val loc = conn.getHeaderField("Location").orEmpty()
+                    conn.disconnect()
+                    if (!isSafeHttpsPublicUrl(loc)) {
+                        return Result.failure(IllegalStateException("Unsafe redirect URL"))
+                    }
+                    currentUrl = loc
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    return Result.failure(IllegalStateException("HTTP $code"))
+                }
+                val totalBytes = conn.contentLengthLong
+                var downloaded = 0L
+                val buf = ByteArray(16 * 1024)
+                var lastPct = -1
+                conn.inputStream.use { input ->
+                    FileOutputStream(destFile).use { out ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
+                            if (pct != lastPct || totalBytes <= 0L) {
+                                lastPct = pct
+                                onProgress(pct, downloaded, totalBytes)
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                onProgress(100, downloaded, if (totalBytes > 0L) totalBytes else downloaded)
+                return Result.success(destFile)
+            }
+            Result.failure(IllegalStateException("Too many redirects"))
+        } catch (e: Exception) {
+            try {
+                if (destFile.exists()) destFile.delete()
+            } catch (_: Throwable) {
+            }
+            Result.failure(e)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun installApkOrOpenBrowser(
+        activity: Activity,
+        apkFile: File?,
+        downloadUrl: String,
+        isPersian: Boolean
+    ) {
+        if (apkFile != null && apkFile.exists() && apkFile.length() > 10_000L) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+                Toast.makeText(
+                    activity,
+                    if (isPersian) "مجوز نصب از این برنامه را فعال کنید و سپس دوباره روی نصب بزنید."
+                    else "Allow install unknown apps for Glory VPN, then tap Install again.",
+                    Toast.LENGTH_LONG
+                ).show()
+                try {
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${activity.packageName}")
+                    )
+                    activity.startActivity(permIntent)
+                    return
+                } catch (_: Throwable) {
+                }
+            }
+
+            try {
+                val apkUri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.gloryupdater",
+                    apkFile
+                )
+                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(installIntent)
+                return
+            } catch (_: Throwable) {
+                // Fall back to opening the safe HTTPS download URL in browser
+            }
+        }
+
+        if (isSafeHttpsPublicUrl(downloadUrl)) {
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun postAnnouncementNotification(context: Context, announcement: GloryAnnouncement) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) return
+            }
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelId = "glory_announcements"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Glory VPN Announcements",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Server messages and update alerts"
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val openIntent = Intent(context, GloryDashboardActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val pending = PendingIntent.getActivity(context, 4205, openIntent, flags)
+            val notification = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(announcement.title)
+                .setContentText(announcement.body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(announcement.body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+            NotificationManagerCompat.from(context).notify(
+                (announcement.id.hashCode() and 0x7FFFFFFF).coerceAtLeast(5200),
+                notification
+            )
+        } catch (_: Throwable) {
         }
     }
 

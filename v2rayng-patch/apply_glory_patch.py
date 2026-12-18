@@ -41,6 +41,14 @@ def patch_manifest(manifest_path: Path) -> None:
         flags=re.DOTALL,
     )
 
+    # Ensure REQUEST_INSTALL_PACKAGES is declared for sideloaded GitHub Releases in-app APK updater
+    if "android.permission.REQUEST_INSTALL_PACKAGES" not in xml:
+        xml = xml.replace(
+            "<application",
+            '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application',
+            1,
+        )
+
     glory_activities = """
         <!-- GLORY_VPN_ACTIVITIES_START -->
         <activity
@@ -61,6 +69,15 @@ def patch_manifest(manifest_path: Path) -> None:
             android:launchMode="singleTask"
             android:label="@string/app_name"
             android:theme="@style/AppThemeDayNight.NoActionBar" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.gloryupdater"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/glory_update_paths" />
+        </provider>
         <!-- GLORY_VPN_ACTIVITIES_END -->
     """
 
@@ -69,7 +86,18 @@ def patch_manifest(manifest_path: Path) -> None:
 
     xml = xml.replace("</application>", f"{glory_activities}\n    </application>", 1)
     manifest_path.write_text(xml, encoding="utf-8")
-    print("[GloryPatch] Patched AndroidManifest.xml -> GloryLoginActivity set as sole LAUNCHER")
+
+    # Write FileProvider paths resource for in-app downloaded update APKs
+    xml_dir = manifest_path.parent / "res" / "xml"
+    xml_dir.mkdir(parents=True, exist_ok=True)
+    (xml_dir / "glory_update_paths.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<paths xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <cache-path name="glory_updates" path="updates/" />\n'
+        '</paths>\n',
+        encoding="utf-8",
+    )
+    print("[GloryPatch] Patched AndroidManifest.xml -> GloryLoginActivity + FileProvider updater")
 
 
 def patch_strings(res_dir: Path) -> None:

@@ -37,12 +37,53 @@ public class SubscriptionInfo
     public int DaysLeft { get; set; }
     public double TotalGB { get; set; }
     public long UsedBytes { get; set; }
+    public int MaxDevices { get; set; }
 
     [JsonIgnore]
     public bool IsUnlimitedQuota => TotalGB <= 0.0 || TotalGB >= 9999.0;
 
     [JsonIgnore]
     public long TotalBytes => IsUnlimitedQuota ? 0L : (long)(TotalGB * 1_073_741_824.0);
+}
+
+public class ActiveDeviceInfo
+{
+    public string DeviceId { get; set; } = string.Empty;
+    public string DeviceName { get; set; } = string.Empty;
+    public string Platform { get; set; } = string.Empty;
+    public string Ip { get; set; } = string.Empty;
+    public long LastSeenMs { get; set; }
+}
+
+public class PresenceResult
+{
+    public bool IsOk { get; set; }
+    public bool EndpointNotEnabled { get; set; }
+    public bool Allowed { get; set; } = true;
+    public int MaxDevices { get; set; }
+    public int OnlineCount { get; set; }
+    public string ClientIp { get; set; } = string.Empty;
+    public string? Reason { get; set; }
+    public List<ActiveDeviceInfo> ActiveDevices { get; set; } = new();
+}
+
+public class AppUpdateInfo
+{
+    public string Version { get; set; } = string.Empty;
+    public int VersionCode { get; set; }
+    public string DownloadUrl { get; set; } = string.Empty;
+    public string Changelog { get; set; } = string.Empty;
+    public bool Force { get; set; }
+}
+
+public class ServerAnnouncementInfo
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Body { get; set; } = string.Empty;
+    public string ActionLabel { get; set; } = string.Empty;
+    public string ActionUrl { get; set; } = string.Empty;
+    public bool Notify { get; set; } = true;
 }
 
 public class ServerNode : INotifyPropertyChanged
@@ -164,7 +205,7 @@ public class AppSplitItem : INotifyPropertyChanged
     private bool _isSelected;
 
     public string DisplayName { get; set; } = string.Empty;
-    public string ProcessName { get; set; } = string.Empty; // e.g. Discord.exe
+    public string ProcessName { get; set; } = string.Empty;
     public string ExecutablePath { get; set; } = string.Empty;
     public string Category { get; set; } = "App";
     public bool IsRunning { get; set; }
@@ -213,6 +254,7 @@ public class PersistedState
     public bool DiscordVoiceBoost { get; set; } = true;
     public List<string> SplitProcesses { get; set; } = new();
     public List<string> PinnedServerKeys { get; set; } = new();
+    public List<string> SeenAnnouncementIds { get; set; } = new();
     public string? SelectedServerId { get; set; }
     public SubscriptionInfo? Subscription { get; set; }
     public List<ServerNode> CachedServers { get; set; } = new();

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -104,6 +105,7 @@ import com.v2ray.ang.ui.mobile.LogcatActivity
 import com.v2ray.ang.ui.mobile.SettingsActivity
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -157,9 +159,25 @@ class GloryDashboardActivity : ComponentActivity() {
     private var assetHealth by mutableStateOf(GloryAssetHealth(-1, -1, -1, -1, -1))
     private var showLogoutDialog by mutableStateOf(false)
 
+    // Presence / Concurrent Device Limit + In-App Updater + One-Time Announcements
+    private var presenceStatus by mutableStateOf<GloryPresenceResult?>(null)
+    private var deviceLimitBlocked by mutableStateOf(false)
+    private var pendingUpdate by mutableStateOf<GloryAppUpdate?>(null)
+    private var isCheckingUpdates by mutableStateOf(false)
+    private var isDownloadingUpdate by mutableStateOf(false)
+    private var updateDownloadProgress by mutableStateOf(0)
+    private var updateDownloadDetail by mutableStateOf<String?>(null)
+    private var updateDownloadError by mutableStateOf<String?>(null)
+    private var downloadedApkFile by mutableStateOf<File?>(null)
+    private var activeAnnouncement by mutableStateOf<GloryAnnouncement?>(null)
+
     private var receiverRegistered = false
+    private var isActivityForeground = true
     private var lastUsageSyncMs = 0L
     private var usageEndpointBackoffUntilMs = 0L
+    private var lastPresenceHeartbeatMs = 0L
+    private var presenceEndpointBackoffUntilMs = 0L
+    private var metaEndpointBackoffUntilMs = 0L
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -198,6 +216,7 @@ class GloryDashboardActivity : ComponentActivity() {
                 AppConfig.MSG_STATE_NOT_RUNNING -> {
                     GloryDiagnosticsLog.log("DAEMON", "MSG_STATE_NOT_RUNNING", GloryLogLevel.INFO)
                     if (!isRestarting) {
+                        val wasConnected = isConnected
                         isConnecting = false
                         isConnected = false
                         connectedSinceMs = 0L
@@ -205,6 +224,13 @@ class GloryDashboardActivity : ComponentActivity() {
                         realTunnelDelayText = null
                         GloryTrafficTracker.onSessionStopped()
                         syncPendingTrafficToPanel(force = true)
+                        if (wasConnected) {
+                            reportPresenceAsync(
+                                action = if (isActivityForeground) "online" else "offline",
+                                vpnConnected = false,
+                                force = true
+                            )
+                        }
                     }
                 }
 
@@ -220,6 +246,7 @@ class GloryDashboardActivity : ComponentActivity() {
                     realTunnelDelayText = null
                     coreErrorBanner = null
                     GloryTrafficTracker.onSessionStarted(Process.myUid())
+                    reportPresenceAsync(action = "online", vpnConnected = true, force = true)
                     mainHandler.postDelayed({
                         if (isConnected) GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
                     }, 1000L)
@@ -251,6 +278,11 @@ class GloryDashboardActivity : ComponentActivity() {
                         isConnecting = false
                         GloryTrafficTracker.onSessionStopped()
                         syncPendingTrafficToPanel(force = true)
+                        reportPresenceAsync(
+                            action = if (isActivityForeground) "online" else "offline",
+                            vpnConnected = false,
+                            force = true
+                        )
                     }
                 }
 
@@ -324,6 +356,12 @@ class GloryDashboardActivity : ComponentActivity() {
                 syncPendingTrafficToPanel(force = false)
             }
 
+            // 4-minute online presence heartbeat while app is open or VPN is connected
+            if ((isConnected || isActivityForeground) && now - lastPresenceHeartbeatMs >= 240_000L) {
+                lastPresenceHeartbeatMs = now
+                reportPresenceAsync(action = "heartbeat", vpnConnected = isConnected, force = false)
+            }
+
             mainHandler.postDelayed(this, 1000L)
         }
     }
@@ -381,6 +419,8 @@ class GloryDashboardActivity : ComponentActivity() {
         registerDaemonReceiver()
         reloadServersAndAutoPing()
         mainHandler.post(timerTicker)
+        reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
+        checkServerMetaAsync(manual = false)
 
         setContent {
             val liveLogs by GloryDiagnosticsLog.entriesFlow.collectAsStateWithLifecycle()
@@ -410,6 +450,8 @@ class GloryDashboardActivity : ComponentActivity() {
                             splitEnabled = splitEnabled,
                             splitCount = splitPackages.size,
                             hasLogErrors = liveLogs.any { it.level == GloryLogLevel.ERROR },
+                            presence = presenceStatus,
+                            isCheckingUpdates = isCheckingUpdates,
                             onToggleConnection = { toggleConnection() },
                             onBestServerClick = { connectToBestServer() },
                             onToggleBypassIran = { enabled -> toggleBypassIran(enabled) },
@@ -442,6 +484,7 @@ class GloryDashboardActivity : ComponentActivity() {
                                 }
                                 currentScreen = GloryDashScreen.LOGS
                             },
+                            onCheckUpdates = { checkServerMetaAsync(manual = true) },
                             onOpenSplitTunneling = {
                                 loadSplitTunnelState()
                                 currentScreen = GloryDashScreen.SPLIT_TUNNELING
@@ -525,6 +568,7 @@ class GloryDashboardActivity : ComponentActivity() {
                             Button(
                                 onClick = {
                                     showLogoutDialog = false
+                                    sendOfflinePresenceDetached()
                                     GlorySubscriptionBridge.clearAllGloryData(this)
                                     returnToLogin(null)
                                 },
@@ -540,6 +584,60 @@ class GloryDashboardActivity : ComponentActivity() {
                         }
                     )
                 }
+
+                // In-App Update Modal (Download APK + Native Package Installer)
+                val upd = pendingUpdate
+                if (upd != null) {
+                    GloryProductionUpdateDialog(
+                        isPersian = isPersian,
+                        update = upd,
+                        isDownloading = isDownloadingUpdate,
+                        progressPercent = updateDownloadProgress,
+                        progressDetail = updateDownloadDetail,
+                        errorMessage = updateDownloadError,
+                        hasDownloadedApk = downloadedApkFile?.exists() == true,
+                        onStartDownload = { startApkUpdateDownload(upd) },
+                        onInstallApk = {
+                            GloryCloudflareClient.installApkOrOpenBrowser(
+                                activity = this,
+                                apkFile = downloadedApkFile,
+                                downloadUrl = upd.downloadUrl,
+                                isPersian = isPersian
+                            )
+                        },
+                        onDismiss = {
+                            if (!upd.force && !isDownloadingUpdate) {
+                                pendingUpdate = null
+                                updateDownloadError = null
+                            }
+                        }
+                    )
+                }
+
+                // One-Time Server Broadcast Announcement Modal
+                val msg = activeAnnouncement
+                if (msg != null && upd == null) {
+                    GloryProductionAnnouncementDialog(
+                        isPersian = isPersian,
+                        announcement = msg,
+                        onOpenActionUrl = { url -> openSafeExternalUrl(url) },
+                        onDismiss = { activeAnnouncement = null }
+                    )
+                }
+
+                // Concurrent Device Limit Exceeded Modal
+                val pres = presenceStatus
+                if (deviceLimitBlocked && pres != null) {
+                    GloryProductionDeviceLimitDialog(
+                        isPersian = isPersian,
+                        presence = pres,
+                        onRetry = {
+                            deviceLimitBlocked = false
+                            reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
+                        },
+                        onDismiss = { deviceLimitBlocked = false }
+                    )
+                }
             }
         }
     }
@@ -552,11 +650,17 @@ class GloryDashboardActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityForeground = true
         GlorySubscriptionBridge.registerUiClient(this)
+        reportPresenceAsync(action = "online", vpnConnected = isConnected, force = false)
     }
 
     override fun onStop() {
         super.onStop()
+        isActivityForeground = false
+        if (!isConnected) {
+            sendOfflinePresenceDetached()
+        }
         // Pending bytes are safely persisted in MMKV; only spend a KV write on background if >= 25 MB & 5 min elapsed
         val now = System.currentTimeMillis()
         if (pendingTrafficBytes >= 25L * 1024L * 1024L && now - lastUsageSyncMs >= 5L * 60_000L) {
@@ -565,6 +669,9 @@ class GloryDashboardActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (!isConnected) {
+            sendOfflinePresenceDetached()
+        }
         mainHandler.removeCallbacks(timerTicker)
         mainHandler.removeCallbacks(connectTimeoutWatchdog)
         unregisterDaemonReceiver()
@@ -948,7 +1055,40 @@ class GloryDashboardActivity : ComponentActivity() {
     private fun startTunnelNow() {
         mainHandler.removeCallbacks(connectTimeoutWatchdog)
         mainHandler.postDelayed(connectTimeoutWatchdog, 10000L)
+        val activeSub = subInfo
         runBg {
+            // Pre-connect concurrent device limit verification
+            if (activeSub != null && System.currentTimeMillis() >= presenceEndpointBackoffUntilMs) {
+                val pres = GloryCloudflareClient.reportPresence(
+                    panelOrigin = activeSub.panelOrigin,
+                    token = activeSub.token,
+                    action = "online",
+                    deviceId = GlorySessionPrefs.getOrCreateDeviceId(this),
+                    deviceName = resolveDeviceName(),
+                    appVersion = BuildConfig.VERSION_NAME,
+                    vpnConnected = true
+                )
+                if (pres != null) {
+                    if (pres.endpointNotEnabled) {
+                        presenceEndpointBackoffUntilMs = System.currentTimeMillis() + 15L * 60_000L
+                    } else {
+                        lastPresenceHeartbeatMs = System.currentTimeMillis()
+                        runUi {
+                            presenceStatus = pres
+                            deviceLimitBlocked = !pres.allowed
+                        }
+                        if (!pres.allowed) {
+                            GloryDiagnosticsLog.log("LIMIT", pres.reason ?: "Device limit exceeded", GloryLogLevel.ERROR)
+                            runUi {
+                                mainHandler.removeCallbacks(connectTimeoutWatchdog)
+                                isConnecting = false
+                            }
+                            return@runBg
+                        }
+                    }
+                }
+            }
+
             GlorySubscriptionBridge.ensureAssetsInitialized(this)
             runUi {
                 val started = GlorySubscriptionBridge.startV2Ray(this)
@@ -994,6 +1134,9 @@ class GloryDashboardActivity : ComponentActivity() {
                         subInfo = res.info
                         pendingTrafficBytes = GloryTrafficTracker.getPendingBytes()
                         reloadServersAndAutoPing()
+                        applyServerMetaOnUi(res.embeddedUpdate, res.embeddedAnnouncement)
+                        reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
+                        checkServerMetaAsync(manual = false)
                         Toast.makeText(
                             this,
                             if (isPersian) "اشتراک و سرورها بروزرسانی شد" else "Subscription synced",
@@ -1019,6 +1162,205 @@ class GloryDashboardActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun resolveDeviceName(): String {
+        val m = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        return when {
+            model.startsWith(m, ignoreCase = true) -> model
+            m.isNotBlank() && model.isNotBlank() -> "$m $model"
+            model.isNotBlank() -> model
+            else -> "Android"
+        }.take(48)
+    }
+
+    private fun reportPresenceAsync(action: String, vpnConnected: Boolean, force: Boolean) {
+        val activeSub = subInfo ?: return
+        val now = System.currentTimeMillis()
+        if (!force && action != "offline" && now < presenceEndpointBackoffUntilMs) return
+        val devId = GlorySessionPrefs.getOrCreateDeviceId(this)
+        val devName = resolveDeviceName()
+        runBg {
+            val res = GloryCloudflareClient.reportPresence(
+                panelOrigin = activeSub.panelOrigin,
+                token = activeSub.token,
+                action = action,
+                deviceId = devId,
+                deviceName = devName,
+                appVersion = BuildConfig.VERSION_NAME,
+                vpnConnected = vpnConnected
+            ) ?: return@runBg
+            if (res.endpointNotEnabled) {
+                presenceEndpointBackoffUntilMs = System.currentTimeMillis() + 15L * 60_000L
+                return@runBg
+            }
+            lastPresenceHeartbeatMs = System.currentTimeMillis()
+            runUi {
+                presenceStatus = res
+                if (action != "offline" && !res.allowed) {
+                    deviceLimitBlocked = true
+                    if (isConnected || isConnecting) {
+                        GlorySubscriptionBridge.stopV2Ray(this)
+                        isConnected = false
+                        isConnecting = false
+                    }
+                    GloryDiagnosticsLog.log("LIMIT", res.reason ?: "Device limit exceeded", GloryLogLevel.ERROR)
+                } else if (res.allowed) {
+                    deviceLimitBlocked = false
+                    if (action == "online" && res.clientIp.isNotBlank()) {
+                        GloryDiagnosticsLog.log(
+                            "PRESENCE",
+                            "Online (${res.onlineCount}/${if (res.maxDevices > 0) res.maxDevices else "∞"}) • IP: ${res.clientIp}",
+                            GloryLogLevel.INFO
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Fires offline notification on a detached short-lived daemon thread so app exit/background completes immediately. */
+    private fun sendOfflinePresenceDetached() {
+        val activeSub = subInfo ?: return
+        val devId = GlorySessionPrefs.getOrCreateDeviceId(this)
+        val devName = resolveDeviceName()
+        val appVer = BuildConfig.VERSION_NAME
+        Thread {
+            try {
+                GloryCloudflareClient.reportPresence(
+                    panelOrigin = activeSub.panelOrigin,
+                    token = activeSub.token,
+                    action = "offline",
+                    deviceId = devId,
+                    deviceName = devName,
+                    appVersion = appVer,
+                    vpnConnected = false
+                )
+            } catch (_: Throwable) {
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun checkServerMetaAsync(manual: Boolean) {
+        val activeSub = subInfo ?: return
+        val now = System.currentTimeMillis()
+        if (!manual && now < metaEndpointBackoffUntilMs) return
+        if (isCheckingUpdates) return
+        if (manual) isCheckingUpdates = true
+        runBg {
+            val meta = GloryCloudflareClient.fetchAppMeta(
+                panelOrigin = activeSub.panelOrigin,
+                token = activeSub.token,
+                appVersion = BuildConfig.VERSION_NAME,
+                versionCode = BuildConfig.VERSION_CODE
+            )
+            if (meta.endpointNotEnabled) {
+                metaEndpointBackoffUntilMs = System.currentTimeMillis() + 15L * 60_000L
+            }
+            runUi {
+                val foundUpdate = applyServerMetaOnUi(meta.update, meta.announcement)
+                if (manual) {
+                    isCheckingUpdates = false
+                    if (!foundUpdate) {
+                        Toast.makeText(
+                            this,
+                            if (isPersian) "شما از آخرین نسخه Glory VPN استفاده می‌کنید." else "You are on the latest version.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyServerMetaOnUi(update: GloryAppUpdate?, announcement: GloryAnnouncement?): Boolean {
+        var foundNewUpdate = false
+        if (update != null && GloryCloudflareClient.isNewerVersion(
+                remoteVersion = update.version,
+                remoteVersionCode = update.versionCode,
+                localVersion = BuildConfig.VERSION_NAME,
+                localVersionCode = BuildConfig.VERSION_CODE
+            )
+        ) {
+            foundNewUpdate = true
+            GloryDiagnosticsLog.log("UPDATE", "New version available: v${update.version}", GloryLogLevel.INFO)
+            pendingUpdate = update
+            updateDownloadError = null
+        }
+
+        if (announcement != null) {
+            val seen = GlorySessionPrefs.getSeenAnnouncementIds(this)
+            if (announcement.id !in seen) {
+                GlorySessionPrefs.markAnnouncementSeen(this, announcement.id)
+                activeAnnouncement = announcement
+                if (announcement.notify) {
+                    GloryCloudflareClient.postAnnouncementNotification(this, announcement)
+                }
+                GloryDiagnosticsLog.log("MSG", "One-time server message: ${announcement.title}", GloryLogLevel.INFO)
+            }
+        }
+        return foundNewUpdate
+    }
+
+    private fun startApkUpdateDownload(update: GloryAppUpdate) {
+        if (isDownloadingUpdate) return
+        isDownloadingUpdate = true
+        updateDownloadProgress = 0
+        updateDownloadDetail = null
+        updateDownloadError = null
+        downloadedApkFile = null
+
+        val dest = File(cacheDir, "updates/gloryvpn-${update.version.replace(Regex("[^A-Za-z0-9._-]"), "_")}.apk")
+        runBg {
+            val res = GloryCloudflareClient.downloadApkWithProgress(
+                url = update.downloadUrl,
+                destFile = dest
+            ) { pct, dl, total ->
+                val dlMb = String.format(Locale.US, "%.1f MB", dl / (1024.0 * 1024.0))
+                val detail = if (total > 0L) {
+                    val totMb = String.format(Locale.US, "%.1f MB", total / (1024.0 * 1024.0))
+                    "$pct% • $dlMb / $totMb"
+                } else {
+                    dlMb
+                }
+                runUi {
+                    updateDownloadProgress = pct
+                    updateDownloadDetail = detail
+                }
+            }
+            runUi {
+                isDownloadingUpdate = false
+                res.fold(
+                    onSuccess = { apk ->
+                        downloadedApkFile = apk
+                        updateDownloadProgress = 100
+                        GloryDiagnosticsLog.log("UPDATE", "APK downloaded (${apk.length() / 1024} KB) -> launching installer", GloryLogLevel.SUCCESS)
+                        GloryCloudflareClient.installApkOrOpenBrowser(
+                            activity = this,
+                            apkFile = apk,
+                            downloadUrl = update.downloadUrl,
+                            isPersian = isPersian
+                        )
+                    },
+                    onFailure = { err ->
+                        updateDownloadError = err.localizedMessage ?: "Download failed"
+                        GloryDiagnosticsLog.log("UPDATE", "APK download failed: ${err.message}", GloryLogLevel.ERROR)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun openSafeExternalUrl(url: String) {
+        if (!GloryCloudflareClient.isSafeHttpsPublicUrl(url)) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Throwable) {
         }
     }
 
@@ -1061,6 +1403,8 @@ private fun GloryHomeScaffold(
     splitEnabled: Boolean,
     splitCount: Int,
     hasLogErrors: Boolean,
+    presence: GloryPresenceResult?,
+    isCheckingUpdates: Boolean,
     onToggleConnection: () -> Unit,
     onBestServerClick: () -> Unit,
     onToggleBypassIran: (Boolean) -> Unit,
@@ -1072,6 +1416,7 @@ private fun GloryHomeScaffold(
     onRefreshSub: () -> Unit,
     onCopySubLink: () -> Unit,
     onOpenLogs: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenCoreSettings: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -1105,6 +1450,8 @@ private fun GloryHomeScaffold(
                 splitEnabled = splitEnabled,
                 splitCount = splitCount,
                 hasLogErrors = hasLogErrors,
+                presence = presence,
+                isCheckingUpdates = isCheckingUpdates,
                 onCopySubLink = {
                     onCopySubLink()
                     scope.launch { drawerState.close() }
@@ -1117,6 +1464,10 @@ private fun GloryHomeScaffold(
                 onOpenLogs = {
                     scope.launch { drawerState.close() }
                     onOpenLogs()
+                },
+                onCheckUpdates = {
+                    scope.launch { drawerState.close() }
+                    onCheckUpdates()
                 },
                 onOpenCoreSettings = {
                     scope.launch { drawerState.close() }

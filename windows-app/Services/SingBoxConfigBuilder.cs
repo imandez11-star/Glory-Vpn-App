@@ -1,19 +1,22 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using GloryVpn.Windows.Models;
 
 namespace GloryVpn.Windows.Services;
 
 /// <summary>
-/// Builds a sing-box 1.11+ JSON configuration with:
-/// - Wintun TUN (stack: mixed, endpoint_independent_nat: true) for full TCP + UDP/WebRTC support
-/// - Pro Windows per-process Split Tunneling (ProxySelected / BypassSelected / Off)
-/// - Discord Voice & Go Live Pro routing (multi-process expansion + unpoisoned remote DNS + Full-Cone UDP NAT)
-/// - Auto-Bypass Iranian sites & IPs (local .srs rule_sets + built-in .ir/banks fallback)
-/// - Loopback-only Clash API with per-session secret for exact proxy-only traffic accounting
+/// Builds a battle-tested sing-box 1.11.x JSON configuration for Windows with:
+/// - Native OS DNS (`local`) for proxy server resolution (fixes Iran ISP UDP-53 blocks!)
+/// - WebSocket `?ed=2048` early-data extraction & forced `http/1.1` ALPN (fixes Cloudflare/CDN WS stalls!)
+/// - Wintun TUN (`mtu: 9000`, `stack: mixed`, `endpoint_independent_nat: true`, LAN exclusion)
+/// - Pro per-process Split Tunneling with Discord Voice + Go Live & Telegram DC IP support
+/// - Loopback-only Clash API with per-session Bearer secret for exact proxy traffic accounting
 /// </summary>
 public static class SingBoxConfigBuilder
 {
+    private static readonly Regex EarlyDataRegex = new(@"[?&]ed=(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly string[] DiscordProcessFamily =
     [
         "Discord.exe",
@@ -33,6 +36,17 @@ public static class SingBoxConfigBuilder
         "discordstatus.com",
         "dis.gd",
         "discord-attachments-uploads-prd.storage.googleapis.com"
+    ];
+
+    private static readonly string[] TelegramIpCidrs =
+    [
+        "91.108.4.0/22",
+        "91.108.8.0/22",
+        "91.108.12.0/22",
+        "91.108.16.0/22",
+        "91.108.20.0/22",
+        "91.108.56.0/22",
+        "149.154.160.0/20"
     ];
 
     private static readonly string[] BuiltInIranDomainSuffixes =
@@ -85,17 +99,19 @@ public static class SingBoxConfigBuilder
         IEnumerable<string> selectedProcesses,
         bool discordVoiceBoost,
         int clashApiPort,
-        string clashApiSecret)
+        string clashApiSecret,
+        int mixedProxyPort = 10808)
     {
         var outbound = BuildProxyOutbound(node);
-        var expandedProcs = ExpandProcessList(selectedProcesses, discordVoiceBoost, out var hasDiscord);
+        var expandedProcs = ExpandProcessList(selectedProcesses, discordVoiceBoost, out var hasDiscord, out var hasTelegram);
 
         var geositeIrPath = Path.Combine(coreDir, "geosite-ir.srs");
         var geoipIrPath = Path.Combine(coreDir, "geoip-ir.srs");
         var hasGeositeIr = File.Exists(geositeIrPath);
         var hasGeoipIr = File.Exists(geoipIrPath);
 
-        // DNS servers: remote DoH via proxy (prevents Iranian DNS poisoning on Discord/WebRTC), direct DNS for local/.ir
+        // CRITICAL FIX: Use `local` (Windows native DNS) for resolving the VPN server hostname & direct/.ir traffic!
+        // Plain UDP 1.1.1.1:53 is frequently dropped on Iranian ISPs, which previously prevented sing-box from connecting.
         var dnsServers = new List<object>
         {
             new Dictionary<string, object>
@@ -108,16 +124,9 @@ public static class SingBoxConfigBuilder
             },
             new Dictionary<string, object>
             {
-                ["tag"] = "dns-direct",
-                ["address"] = "https://dns.quad9.net/dns-query",
-                ["address_resolver"] = "dns-local",
-                ["strategy"] = "prefer_ipv4",
-                ["detour"] = "direct"
-            },
-            new Dictionary<string, object>
-            {
                 ["tag"] = "dns-local",
-                ["address"] = "1.1.1.1",
+                ["address"] = "local",
+                ["strategy"] = "prefer_ipv4",
                 ["detour"] = "direct"
             }
         };
@@ -131,7 +140,6 @@ public static class SingBoxConfigBuilder
             }
         };
 
-        // Always resolve Discord domains via remote proxy DNS when Discord is proxied (critical for Voice & Go Live!)
         if (hasDiscord || splitMode != SplitTunnelMode.ProxySelected)
         {
             dnsRules.Add(new Dictionary<string, object>
@@ -168,19 +176,15 @@ public static class SingBoxConfigBuilder
                     ["server"] = "dns-local"
                 });
             }
-            else
+            dnsRules.Add(new Dictionary<string, object>
             {
-                dnsRules.Add(new Dictionary<string, object>
-                {
-                    ["domain_suffix"] = BuiltInIranDomainSuffixes,
-                    ["server"] = "dns-local"
-                });
-            }
+                ["domain_suffix"] = BuiltInIranDomainSuffixes,
+                ["server"] = "dns-local"
+            });
         }
 
         var dnsFinal = splitMode == SplitTunnelMode.ProxySelected ? "dns-local" : "dns-remote";
 
-        // Rule sets (only include when files actually exist in core/)
         var ruleSets = new List<object>();
         if (bypassIran)
         {
@@ -206,7 +210,6 @@ public static class SingBoxConfigBuilder
             }
         }
 
-        // Route rules
         var routeRules = new List<object>
         {
             new Dictionary<string, object>
@@ -223,25 +226,29 @@ public static class SingBoxConfigBuilder
                 ["ip_is_private"] = true,
                 ["outbound"] = "direct"
             },
-            // Never loop GloryVPN's own panel checks or sing-box back into TUN
+            // Never loop GloryVPN's panel API requests or sing-box back into TUN
             new Dictionary<string, object>
             {
                 ["process_name"] = new[] { "GloryVPN.exe", "sing-box.exe" },
                 ["outbound"] = "direct"
+            },
+            // Always route local test proxy traffic directly to proxy outbound
+            new Dictionary<string, object>
+            {
+                ["inbound"] = new[] { "mixed-in" },
+                ["outbound"] = "proxy"
             }
         };
 
         string finalOutbound;
         if (splitMode == SplitTunnelMode.ProxySelected && expandedProcs.Count > 0)
         {
-            // PRO SPLIT TUNNELING: Only selected apps go through VPN; everything else goes direct!
             routeRules.Add(new Dictionary<string, object>
             {
                 ["process_name"] = expandedProcs,
                 ["outbound"] = "proxy"
             });
 
-            // Discord Voice + Go Live Boost: also capture Discord WebRTC/media domains so spawned child helpers never leak
             if (hasDiscord && discordVoiceBoost)
             {
                 routeRules.Add(new Dictionary<string, object>
@@ -251,11 +258,19 @@ public static class SingBoxConfigBuilder
                 });
             }
 
+            if (hasTelegram)
+            {
+                routeRules.Add(new Dictionary<string, object>
+                {
+                    ["ip_cidr"] = TelegramIpCidrs,
+                    ["outbound"] = "proxy"
+                });
+            }
+
             finalOutbound = "direct";
         }
         else
         {
-            // Full VPN mode OR Bypass Selected Apps mode
             if (splitMode == SplitTunnelMode.BypassSelected && expandedProcs.Count > 0)
             {
                 routeRules.Add(new Dictionary<string, object>
@@ -301,7 +316,8 @@ public static class SingBoxConfigBuilder
             routeObj["rule_set"] = ruleSets;
         }
 
-        // Inbounds: Wintun TUN (mixed stack + endpoint_independent_nat for Discord UDP Voice & Go Live!) + local mixed proxy
+        // Official sing-box Windows Wintun TUN configuration:
+        // mtu 9000 + mixed stack + Full-Cone NAT + LAN exclusions prevent routing loops & Telegram/Discord drops
         var inbounds = new List<object>
         {
             new Dictionary<string, object>
@@ -310,9 +326,16 @@ public static class SingBoxConfigBuilder
                 ["tag"] = "tun-in",
                 ["interface_name"] = "GloryTUN",
                 ["address"] = new[] { "172.19.0.1/30" },
-                ["mtu"] = 1400,
+                ["mtu"] = 9000,
                 ["auto_route"] = true,
                 ["strict_route"] = true,
+                ["route_exclude_address"] = new[]
+                {
+                    "192.168.0.0/16",
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "169.254.0.0/16"
+                },
                 ["stack"] = "mixed",
                 ["endpoint_independent_nat"] = true,
                 ["udp_timeout"] = "5m"
@@ -322,7 +345,7 @@ public static class SingBoxConfigBuilder
                 ["type"] = "mixed",
                 ["tag"] = "mixed-in",
                 ["listen"] = "127.0.0.1",
-                ["listen_port"] = 10808
+                ["listen_port"] = mixedProxyPort
             }
         };
 
@@ -368,10 +391,12 @@ public static class SingBoxConfigBuilder
     private static List<string> ExpandProcessList(
         IEnumerable<string> selectedProcesses,
         bool discordVoiceBoost,
-        out bool hasDiscord)
+        out bool hasDiscord,
+        out bool hasTelegram)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         hasDiscord = false;
+        hasTelegram = false;
 
         foreach (var raw in selectedProcesses)
         {
@@ -380,18 +405,13 @@ public static class SingBoxConfigBuilder
             if (!p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) p += ".exe";
             set.Add(p);
 
-            if (p.Contains("discord", StringComparison.OrdinalIgnoreCase))
-            {
-                hasDiscord = true;
-            }
+            if (p.Contains("discord", StringComparison.OrdinalIgnoreCase)) hasDiscord = true;
+            if (p.Contains("telegram", StringComparison.OrdinalIgnoreCase)) hasTelegram = true;
         }
 
         if (hasDiscord && discordVoiceBoost)
         {
-            foreach (var dp in DiscordProcessFamily)
-            {
-                set.Add(dp);
-            }
+            foreach (var dp in DiscordProcessFamily) set.Add(dp);
         }
 
         return set.ToList();
@@ -417,6 +437,7 @@ public static class SingBoxConfigBuilder
         var uuid = Uri.UnescapeDataString(uri.UserInfo);
         var host = uri.Host.Trim('[', ']');
         var port = uri.Port > 0 ? uri.Port : 443;
+        var transportType = qs.GetValueOrDefault("type", "tcp").ToLowerInvariant();
 
         var ob = new Dictionary<string, object>
         {
@@ -424,14 +445,21 @@ public static class SingBoxConfigBuilder
             ["tag"] = "proxy",
             ["server"] = host,
             ["server_port"] = port,
-            ["uuid"] = uuid,
-            ["packet_encoding"] = qs.GetValueOrDefault("packetEncoding", "xudp")
+            ["uuid"] = uuid
         };
 
-        var flow = qs.GetValueOrDefault("flow", string.Empty);
-        if (!string.IsNullOrWhiteSpace(flow)) ob["flow"] = flow;
+        var flow = qs.GetValueOrDefault("flow", string.Empty).Trim();
+        if (!string.IsNullOrWhiteSpace(flow))
+        {
+            ob["flow"] = flow;
+            ob["packet_encoding"] = qs.GetValueOrDefault("packetEncoding", "xudp");
+        }
+        else if (qs.TryGetValue("packetEncoding", out var pe) && !string.IsNullOrWhiteSpace(pe))
+        {
+            ob["packet_encoding"] = pe;
+        }
 
-        ApplyTlsOrReality(ob, host, qs, defaultSecurity: "none");
+        ApplyTlsOrReality(ob, host, qs, defaultSecurity: "none", transportType: transportType);
         ApplyTransport(ob, qs);
         return ob;
     }
@@ -443,6 +471,7 @@ public static class SingBoxConfigBuilder
         var password = Uri.UnescapeDataString(uri.UserInfo);
         var host = uri.Host.Trim('[', ']');
         var port = uri.Port > 0 ? uri.Port : 443;
+        var transportType = qs.GetValueOrDefault("type", "tcp").ToLowerInvariant();
 
         var ob = new Dictionary<string, object>
         {
@@ -453,7 +482,7 @@ public static class SingBoxConfigBuilder
             ["password"] = password
         };
 
-        ApplyTlsOrReality(ob, host, qs, defaultSecurity: "tls");
+        ApplyTlsOrReality(ob, host, qs, defaultSecurity: "tls", transportType: transportType);
         ApplyTransport(ob, qs);
         return ob;
     }
@@ -475,6 +504,7 @@ public static class SingBoxConfigBuilder
         var aid = int.TryParse(GetS("aid", "0"), out var a) ? a : 0;
         var scy = GetS("scy", "auto");
         if (string.IsNullOrWhiteSpace(scy)) scy = "auto";
+        var net = GetS("net", "tcp").ToLowerInvariant();
 
         var ob = new Dictionary<string, object>
         {
@@ -505,17 +535,24 @@ public static class SingBoxConfigBuilder
             {
                 tls["utls"] = new Dictionary<string, object> { ["enabled"] = true, ["fingerprint"] = fp };
             }
-            var alpn = GetS("alpn");
-            if (!string.IsNullOrWhiteSpace(alpn))
+            if (net is "ws" or "httpupgrade")
             {
-                tls["alpn"] = alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                tls["alpn"] = new[] { "http/1.1" };
+            }
+            else
+            {
+                var alpn = GetS("alpn");
+                if (!string.IsNullOrWhiteSpace(alpn))
+                {
+                    tls["alpn"] = alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                }
             }
             ob["tls"] = tls;
         }
 
         var qs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["type"] = GetS("net", "tcp"),
+            ["type"] = net,
             ["host"] = wsHost,
             ["path"] = GetS("path", "/"),
             ["serviceName"] = GetS("path", string.Empty)
@@ -647,7 +684,8 @@ public static class SingBoxConfigBuilder
         Dictionary<string, object> ob,
         string host,
         Dictionary<string, string> qs,
-        string defaultSecurity)
+        string defaultSecurity,
+        string transportType)
     {
         var security = qs.GetValueOrDefault("security", defaultSecurity).ToLowerInvariant();
         if (security is not ("tls" or "reality")) return;
@@ -668,10 +706,18 @@ public static class SingBoxConfigBuilder
             tls["insecure"] = true;
         }
 
-        var alpn = qs.GetValueOrDefault("alpn", string.Empty);
-        if (!string.IsNullOrWhiteSpace(alpn))
+        // CRITICAL FIX: Never allow h2 ALPN on WebSocket or HTTPUpgrade — TLS would negotiate HTTP/2 and break WS 101 Upgrade!
+        if (transportType is "ws" or "httpupgrade")
         {
-            tls["alpn"] = alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            tls["alpn"] = new[] { "http/1.1" };
+        }
+        else
+        {
+            var alpn = qs.GetValueOrDefault("alpn", string.Empty);
+            if (!string.IsNullOrWhiteSpace(alpn))
+            {
+                tls["alpn"] = alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
         }
 
         var fp = qs.GetValueOrDefault("fp", string.Empty);
@@ -712,6 +758,15 @@ public static class SingBoxConfigBuilder
         switch (type)
         {
             case "ws":
+                var maxEarlyData = 0;
+                var edMatch = EarlyDataRegex.Match(path);
+                if (edMatch.Success && int.TryParse(edMatch.Groups[1].Value, out var edVal) && edVal > 0)
+                {
+                    maxEarlyData = edVal;
+                    path = EarlyDataRegex.Replace(path, string.Empty).TrimEnd('?', '&');
+                    if (string.IsNullOrWhiteSpace(path)) path = "/";
+                }
+
                 var ws = new Dictionary<string, object>
                 {
                     ["type"] = "ws",
@@ -720,6 +775,11 @@ public static class SingBoxConfigBuilder
                 if (!string.IsNullOrWhiteSpace(host))
                 {
                     ws["headers"] = new Dictionary<string, string> { ["Host"] = host };
+                }
+                if (maxEarlyData > 0)
+                {
+                    ws["max_early_data"] = maxEarlyData;
+                    ws["early_data_header_name"] = "Sec-WebSocket-Protocol";
                 }
                 ob["transport"] = ws;
                 break;
@@ -733,7 +793,7 @@ public static class SingBoxConfigBuilder
                 };
                 break;
 
-            case "httpupgrade":
+            case "httpupgrade" or "xhttp" or "splithttp":
                 var hu = new Dictionary<string, object>
                 {
                     ["type"] = "httpupgrade",
