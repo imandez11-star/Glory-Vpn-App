@@ -355,8 +355,15 @@ jobs:
             "/DPublishDir=..\publish-win-x64" `
             "/DOutputFileName=GloryVPN-$tag-Windows-x64-Setup" `
             "windows-app/installer/GloryVPN.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
           Copy-Item "windows-app/dist/GloryVPN-$tag-Windows-x64-Setup.exe" -Destination "release_windows/" -Force
-          Get-FileHash release_windows/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii "release_windows/SHA256SUMS-Windows.txt"
+          $hashes = Get-ChildItem -Path "release_windows" -File |
+            Where-Object { $_.Extension -in '.exe', '.zip' } |
+            ForEach-Object {
+              $h = Get-FileHash -Path $_.FullName -Algorithm SHA256
+              "$($h.Hash.ToLower())  $($_.Name)"
+            }
+          $hashes | Set-Content -Encoding ascii -Path "release_windows/SHA256SUMS-Windows.txt"
           Get-ChildItem release_windows
 
       - name: Upload Windows Release Artifacts
