@@ -562,12 +562,7 @@ class GloryDashboardActivity : ComponentActivity() {
                             hasLogErrors = liveLogs.any { it.level == GloryLogLevel.ERROR },
                             isCheckingUpdates = isCheckingUpdates,
                             onBack = { currentScreen = GloryDashScreen.HOME },
-                            onToggleBypassIran = { enabled ->
-                                bypassIran = GlorySubscriptionBridge.setBypassIranEnabled(enabled)
-                                if (isConnected) {
-                                    triggerDaemonRestart()
-                                }
-                            },
+                            onToggleBypassIran = { enabled -> toggleBypassIran(enabled) },
                             onOpenSplitTunneling = {
                                 loadSplitTunnelState()
                                 currentScreen = GloryDashScreen.SPLIT_TUNNELING
