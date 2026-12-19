@@ -145,32 +145,18 @@ fun DashboardScreen(
                 subscription = subscription,
                 effectiveUsedBytes = uiState.effectiveUsedBytes,
                 sessionTrafficBytes = uiState.sessionTrafficBytes,
-                bypassIran = uiState.bypassIran,
-                splitConfig = uiState.splitTunnelConfig,
                 hasLogErrors = hasLogErrors,
                 appVersionText = uiState.appVersionText,
                 presenceStatus = uiState.presenceStatus,
-                isCheckingUpdates = uiState.isCheckingUpdates,
                 onCopySubLink = {
                     clipboard.setText(AnnotatedString(subscription.subUrl))
                     onCopySubLink(strings.linkCopiedToast)
                     scope.launch { drawerState.close() }
                 },
-                onToggleBypassIran = onToggleBypassIran,
-                onOpenSplitTunneling = {
+                onOpenSettings = {
                     scope.launch { drawerState.close() }
-                    onNavigate(DashboardDestination.SPLIT_TUNNELING)
+                    onNavigate(DashboardDestination.SETTINGS)
                 },
-                onOpenLogs = {
-                    scope.launch { drawerState.close() }
-                    onNavigate(DashboardDestination.LOGS)
-                },
-                onCheckUpdates = {
-                    scope.launch { drawerState.close() }
-                    onCheckUpdates()
-                },
-                onToggleTheme = onToggleTheme,
-                onToggleLanguage = onToggleLanguage,
                 onRequestLogout = {
                     scope.launch { drawerState.close() }
                     showLogoutDialog = true
@@ -836,14 +822,13 @@ private fun SubscriberSummaryStrip(
         isPersian = isPersian,
         unlimitedLabel = strings.unlimitedLabel
     )
-    val usedText = GloryJalaliCalendar.formatBytes(effectiveUsedBytes, isPersian)
-    val quotaText = if (totalGB <= 0.0) {
-        usedText
-    } else {
-        val tot = if (totalGB % 1.0 == 0.0) totalGB.toInt().toString() else String.format(Locale.US, "%.1f", totalGB)
-        val totLabel = if (isPersian) GloryJalaliCalendar.toPersianDigits("$tot GB") else "$tot GB"
-        "$usedText / $totLabel"
-    }
+    val quotaText = GloryJalaliCalendar.formatQuotaRatio(
+        usedBytes = effectiveUsedBytes,
+        totalGB = totalGB,
+        isUnlimited = totalGB <= 0.0,
+        isPersian = isPersian,
+        unlimitedLabel = strings.unlimitedLabel
+    )
 
     Surface(
         modifier = Modifier

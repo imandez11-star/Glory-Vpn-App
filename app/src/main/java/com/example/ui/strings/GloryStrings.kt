@@ -120,7 +120,12 @@ data class GloryStrings(
     val deviceLimitTitle: String,
     val deviceLimitDefaultReason: String,
     val deviceLimitActiveListLabel: String,
-    val retryAction: String
+    val retryAction: String,
+    val settingsTitle: String,
+    val settingsSubtitle: String,
+    val settingsRoutingSection: String,
+    val settingsAppearanceSection: String,
+    val settingsAboutSection: String
 )
 
 val PersianStrings = GloryStrings(
@@ -239,7 +244,12 @@ val PersianStrings = GloryStrings(
     deviceLimitTitle = "محدودیت تعداد کاربر همزمان",
     deviceLimitDefaultReason = "تعداد دستگاه‌های متصل با این اشتراک به حداکثر مجاز رسیده است. یکی از دستگاه‌های دیگر را ببندید و دوباره تلاش کنید.",
     deviceLimitActiveListLabel = "دستگاه‌های فعال روی این اشتراک:",
-    retryAction = "تلاش مجدد"
+    retryAction = "تلاش مجدد",
+    settingsTitle = "تنظیمات",
+    settingsSubtitle = "مسیریابی، ابزارها، ظاهر و بروزرسانی برنامه",
+    settingsRoutingSection = "مسیریابی و ابزارها",
+    settingsAppearanceSection = "ظاهر و زبان",
+    settingsAboutSection = "بروزرسانی و درباره برنامه"
 )
 
 val EnglishStrings = GloryStrings(
@@ -358,7 +368,12 @@ val EnglishStrings = GloryStrings(
     deviceLimitTitle = "Concurrent Device Limit Reached",
     deviceLimitDefaultReason = "Maximum concurrent devices are currently online on this subscription. Close another device and retry.",
     deviceLimitActiveListLabel = "Currently active devices:",
-    retryAction = "Retry"
+    retryAction = "Retry",
+    settingsTitle = "Settings",
+    settingsSubtitle = "Routing, tools, appearance & updates",
+    settingsRoutingSection = "Routing & Tools",
+    settingsAppearanceSection = "Appearance & Language",
+    settingsAboutSection = "Updates & About"
 )
 
 fun stringsFor(language: AppLanguage): GloryStrings = when (language) {

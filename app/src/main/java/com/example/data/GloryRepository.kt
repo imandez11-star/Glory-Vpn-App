@@ -346,6 +346,53 @@ class GloryRepository {
     }
 
     /**
+     * Fast, short-timeout synchronous offline ping meant to be called from a detached daemon thread
+     * so it survives `viewModelScope` cancellation when the app is closed or swiped away.
+     */
+    fun reportOfflinePresenceBlocking(
+        panelOrigin: String,
+        token: String,
+        deviceId: String,
+        deviceName: String,
+        appVersion: String
+    ) {
+        val url = "$panelOrigin/api/app/presence/$token"
+        val payload = JSONObject().apply {
+            put("action", "offline")
+            put("deviceId", deviceId)
+            put("deviceName", deviceName)
+            put("platform", "android")
+            put("appVersion", appVersion)
+            put("vpnConnected", false)
+            put("ts", System.currentTimeMillis())
+        }.toString()
+
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .post(payload.toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("Connection", "close")
+                .header("User-Agent", "GloryVPN-Android/$appVersion")
+                .build()
+        } catch (_: Exception) {
+            return
+        }
+
+        val fastClient = okHttpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .writeTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .build()
+        try {
+            fastClient.newCall(request).execute().use { _ -> }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
      * Fetches app metadata (latest Android update + one-time broadcast announcement) from:
      * GET {panelOrigin}/api/app/meta?platform=android&version=...&versionCode=...&token=...
      */

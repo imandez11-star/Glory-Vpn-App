@@ -266,23 +266,67 @@ public sealed class SingBoxCoreManager : IDisposable
     public async Task<int> TestRealTunnelDelayAsync(CancellationToken ct = default)
     {
         if (!IsRunning) return -1;
+
+        var testUrls = new[]
+        {
+            "https://www.gstatic.com/generate_204",
+            "https://cp.cloudflare.com/generate_204",
+            "http://cp.cloudflare.com/generate_204"
+        };
+
+        string? lastError = null;
         try
         {
             using var handler = new HttpClientHandler
             {
                 Proxy = new WebProxy($"http://127.0.0.1:{_mixedPort}"),
-                UseProxy = true
+                UseProxy = true,
+                AllowAutoRedirect = false
             };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
-            var sw = Stopwatch.StartNew();
-            using var resp = await client.GetAsync("https://www.gstatic.com/generate_204", ct);
-            sw.Stop();
-            return resp.IsSuccessStatusCode ? (int)Math.Max(1, sw.ElapsedMilliseconds) : -1;
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                if (!IsRunning || ct.IsCancellationRequested) return -1;
+                foreach (var url in testUrls)
+                {
+                    try
+                    {
+                        var sw = Stopwatch.StartNew();
+                        using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
+                        sw.Stop();
+                        var code = (int)resp.StatusCode;
+                        if (code is >= 200 and < 400)
+                        {
+                            return (int)Math.Max(1, sw.ElapsedMilliseconds);
+                        }
+                        lastError = $"HTTP {code} from {url}";
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return -1;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = $"{url}: {ex.Message}";
+                    }
+                }
+                if (attempt == 0)
+                {
+                    await Task.Delay(700, ct).ConfigureAwait(false);
+                }
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            return -1;
+            lastError = ex.Message;
         }
+
+        if (!string.IsNullOrWhiteSpace(lastError))
+        {
+            LogReceived?.Invoke($"Tunnel probe failed: {lastError}", LogLevel.Warn);
+        }
+        return -1;
     }
 
     public async Task<LiveTrafficSample> SampleTrafficAsync()

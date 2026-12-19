@@ -262,14 +262,23 @@ public sealed class GloryCloudflareClient
             });
 
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(url, content, ct);
+            using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            var isOffline = string.Equals(action, "offline", StringComparison.OrdinalIgnoreCase);
+            if (isOffline)
+            {
+                req.Headers.ConnectionClose = true;
+            }
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(isOffline ? 3500 : 10000);
+
+            using var resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
             var code = (int)resp.StatusCode;
             if (code is 404 or 405 or 501)
             {
                 return new PresenceResult { IsOk = false, EndpointNotEnabled = true, Allowed = true };
             }
 
-            var body = await resp.Content.ReadAsStringAsync(ct);
+            var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             JsonDocument? doc = null;
             try { if (!string.IsNullOrWhiteSpace(body)) doc = JsonDocument.Parse(body); } catch { }
 

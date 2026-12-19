@@ -113,12 +113,32 @@ public static class GloryJalaliCalendar
             >= 1_024L => string.Format(CultureInfo.InvariantCulture, "{0:F0} KB", safe / 1_024.0),
             _ => $"{safe} B"
         };
-        return isPersian ? ToPersianDigits(raw) : raw;
+        return isPersian ? $"\u2066{ToPersianDigits(raw)}\u2069" : raw;
+    }
+
+    public static string FormatQuotaRatio(long usedBytes, long totalBytes, bool isUnlimited, bool isPersian)
+    {
+        var used = FormatBytes(usedBytes, isPersian);
+        if (isUnlimited)
+        {
+            return isPersian ? $"{used} از نامحدود" : $"{used} / Unlimited";
+        }
+        var total = FormatBytes(totalBytes, isPersian);
+        return isPersian ? $"{used} از {total}" : $"{used} / {total}";
     }
 
     public static string FormatSpeed(long bytesPerSec, bool isPersian)
     {
-        return $"{FormatBytes(Math.Max(0L, bytesPerSec), isPersian)}/s";
+        var safe = Math.Max(0L, bytesPerSec);
+        string raw = safe switch
+        {
+            >= 1_099_511_627_776L => string.Format(CultureInfo.InvariantCulture, "{0:F2} TB/s", safe / 1_099_511_627_776.0),
+            >= 1_073_741_824L => string.Format(CultureInfo.InvariantCulture, "{0:F2} GB/s", safe / 1_073_741_824.0),
+            >= 1_048_576L => string.Format(CultureInfo.InvariantCulture, "{0:F1} MB/s", safe / 1_048_576.0),
+            >= 1_024L => string.Format(CultureInfo.InvariantCulture, "{0:F0} KB/s", safe / 1_024.0),
+            _ => $"{safe} B/s"
+        };
+        return isPersian ? $"\u2066{ToPersianDigits(raw)}\u2069" : raw;
     }
 
     public static string FormatElapsed(long seconds, bool isPersian)
@@ -127,6 +147,6 @@ public static class GloryJalaliCalendar
         var m = (seconds % 3600) / 60;
         var s = seconds % 60;
         var text = string.Format(CultureInfo.InvariantCulture, "{0:D2}:{1:D2}:{2:D2}", h, m, s);
-        return isPersian ? ToPersianDigits(text) : text;
+        return isPersian ? $"\u2066{ToPersianDigits(text)}\u2069" : text;
     }
 }

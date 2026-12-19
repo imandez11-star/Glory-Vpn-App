@@ -24,20 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,8 +41,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -66,7 +59,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AppLanguage
-import com.example.model.SplitTunnelConfig
 import com.example.model.SubscriptionInfo
 import com.example.ui.strings.LocalGloryStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -74,7 +66,6 @@ import com.example.ui.theme.LocalGloryColors
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.util.GloryJalaliCalendar
 import com.example.util.PresenceStatus
-import java.util.Locale
 
 @Composable
 fun GloryDrawerContent(
@@ -82,19 +73,11 @@ fun GloryDrawerContent(
     subscription: SubscriptionInfo,
     effectiveUsedBytes: Long,
     sessionTrafficBytes: Long,
-    bypassIran: Boolean,
-    splitConfig: SplitTunnelConfig,
     hasLogErrors: Boolean,
     appVersionText: String,
     presenceStatus: PresenceStatus?,
-    isCheckingUpdates: Boolean,
     onCopySubLink: () -> Unit,
-    onToggleBypassIran: () -> Unit,
-    onOpenSplitTunneling: () -> Unit,
-    onOpenLogs: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onToggleTheme: () -> Unit,
-    onToggleLanguage: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRequestLogout: () -> Unit
 ) {
     val strings = LocalGloryStrings.current
@@ -162,7 +145,7 @@ fun GloryDrawerContent(
                 }
             }
 
-            // Subscriber Information Card (Username, Exact Persian Jalali Expiry Date, Remaining Time, Live Traffic)
+            // Subscriber Information Card
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -260,18 +243,13 @@ fun GloryDrawerContent(
                     )
 
                     val totalBytes = subscription.totalBytes
-                    val usedText = GloryJalaliCalendar.formatBytes(effectiveUsedBytes, isPersian)
-                    val quotaText = if (subscription.isUnlimitedQuota) {
-                        "$usedText / ${strings.unlimitedLabel}"
-                    } else {
-                        val totalFmt = if (subscription.totalGB % 1.0 == 0.0) {
-                            subscription.totalGB.toInt().toString()
-                        } else {
-                            String.format(Locale.US, "%.1f", subscription.totalGB)
-                        }
-                        val totalDisplay = if (isPersian) GloryJalaliCalendar.toPersianDigits("$totalFmt GB") else "$totalFmt GB"
-                        "$usedText / $totalDisplay"
-                    }
+                    val quotaText = GloryJalaliCalendar.formatQuotaRatio(
+                        usedBytes = effectiveUsedBytes,
+                        totalGB = subscription.totalGB,
+                        isUnlimited = subscription.isUnlimitedQuota,
+                        isPersian = isPersian,
+                        unlimitedLabel = strings.unlimitedLabel
+                    )
                     DrawerStatRow(
                         icon = Icons.Rounded.DataUsage,
                         iconTint = palette.emerald,
@@ -308,12 +286,11 @@ fun GloryDrawerContent(
                     if (maxDev > 0 || onlineCnt > 0 || clientIp.isNotBlank()) {
                         HorizontalDivider(color = palette.border)
                         if (maxDev > 0 || onlineCnt > 0) {
-                            val devText = if (maxDev > 0) "$onlineCnt / $maxDev" else "$onlineCnt"
                             DrawerStatRow(
                                 icon = Icons.Rounded.Devices,
                                 iconTint = if (presenceStatus?.allowed == false) palette.crimson else palette.accent,
                                 label = strings.onlineDevicesLabel,
-                                value = if (isPersian) GloryJalaliCalendar.toPersianDigits(devText) else devText,
+                                value = GloryJalaliCalendar.formatDeviceRatio(onlineCnt, maxDev, isPersian),
                                 valueColor = if (presenceStatus?.allowed == false) palette.crimson else palette.textPrimary
                             )
                         }
@@ -322,165 +299,25 @@ fun GloryDrawerContent(
                                 icon = Icons.Outlined.Public,
                                 iconTint = palette.emerald,
                                 label = strings.clientIpLabel,
-                                value = clientIp,
-                                valueColor = palette.accent
+                                value = "\u2066$clientIp\u2069",
+                                valueColor = palette.accent,
+                                mono = true
                             )
                         }
                     }
                 }
             }
 
-            // Smart Routing: Bypass Iran Sites & IPs
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onToggleBypassIran)
-                    .testTag("drawer_bypass_iran_toggle"),
-                shape = RoundedCornerShape(14.dp),
-                color = if (bypassIran) palette.emeraldContainer.copy(alpha = 0.55f) else palette.card,
-                border = BorderStroke(1.dp, if (bypassIran) palette.emerald.copy(alpha = 0.55f) else palette.border)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Public,
-                            contentDescription = null,
-                            tint = if (bypassIran) palette.emerald else palette.textMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = strings.bypassIranTitle,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = strings.bypassIranSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textMuted,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Switch(
-                        checked = bypassIran,
-                        onCheckedChange = { onToggleBypassIran() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = palette.onAccent,
-                            checkedTrackColor = palette.emerald
-                        )
-                    )
-                }
-            }
-
-            // Navigation Actions
-            val splitBadge = if (splitConfig.enabled) {
-                "${splitConfig.selectedPackages.size} ${strings.splitActiveCount}"
-            } else {
-                strings.splitOffLabel
-            }
+            // Single consolidated Settings entry
             DrawerActionItem(
-                icon = Icons.AutoMirrored.Outlined.CallSplit,
+                icon = Icons.Outlined.Settings,
                 iconTint = palette.accent,
-                title = strings.splitTunnelTitle,
-                badgeText = splitBadge,
-                badgeColor = if (splitConfig.enabled) palette.emerald else palette.textMuted,
-                badgeBg = if (splitConfig.enabled) palette.emeraldContainer else palette.elevated,
-                testTag = "drawer_split_tunneling",
-                onClick = onOpenSplitTunneling
-            )
-
-            DrawerActionItem(
-                icon = Icons.Outlined.Terminal,
-                iconTint = if (hasLogErrors) palette.crimson else palette.amber,
-                title = strings.logsTitle,
+                title = strings.settingsTitle,
                 badgeText = if (hasLogErrors) "!" else null,
                 badgeColor = palette.crimson,
                 badgeBg = palette.crimsonContainer,
-                testTag = "drawer_logs",
-                onClick = onOpenLogs
-            )
-
-            DrawerActionItem(
-                icon = Icons.Rounded.SystemUpdate,
-                iconTint = palette.emerald,
-                title = if (isCheckingUpdates) strings.checkingUpdatesLabel else strings.checkUpdatesAction,
-                testTag = "drawer_check_updates",
-                onClick = onCheckUpdates
-            )
-
-            HorizontalDivider(color = palette.border)
-
-            // Appearance Toggle Row (Dark / Light)
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onToggleTheme)
-                    .testTag("drawer_theme_toggle"),
-                shape = RoundedCornerShape(14.dp),
-                color = palette.card,
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (palette.isDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = if (palette.isDark) strings.darkModeLabel else strings.lightModeLabel,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = palette.textPrimary
-                        )
-                    }
-                    Switch(
-                        checked = palette.isDark,
-                        onCheckedChange = { onToggleTheme() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = palette.onAccent,
-                            checkedTrackColor = palette.accent
-                        )
-                    )
-                }
-            }
-
-            // Language Switcher Row
-            DrawerActionItem(
-                icon = Icons.Outlined.Language,
-                iconTint = palette.accent,
-                title = strings.languageLabel,
-                badgeText = strings.languageToggleLabel,
-                badgeColor = palette.accent,
-                badgeBg = palette.accentContainer,
-                testTag = "drawer_language_toggle",
-                onClick = onToggleLanguage
+                testTag = "drawer_settings",
+                onClick = onOpenSettings
             )
 
             // Sign Out Row
@@ -493,6 +330,7 @@ fun GloryDrawerContent(
                 onClick = onRequestLogout
             )
 
+            Spacer(modifier = Modifier.weight(1f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // App Version Footer
@@ -528,7 +366,7 @@ fun GloryDrawerContent(
                         )
                     }
                     Text(
-                        text = appVersionText,
+                        text = "\u2066$appVersionText\u2069",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -546,7 +384,8 @@ private fun DrawerStatRow(
     iconTint: Color,
     label: String,
     value: String,
-    valueColor: Color
+    valueColor: Color,
+    mono: Boolean = false
 ) {
     val palette = LocalGloryColors.current
     Row(
@@ -573,7 +412,10 @@ private fun DrawerStatRow(
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = value,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontFamily = if (mono) JetBrainsMonoFontFamily else MaterialTheme.typography.labelLarge.fontFamily,
+                fontWeight = FontWeight.Bold
+            ),
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

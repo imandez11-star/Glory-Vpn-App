@@ -50,7 +50,8 @@ data class AppLogEntry(
 enum class DashboardDestination {
     HOME,
     LOGS,
-    SPLIT_TUNNELING
+    SPLIT_TUNNELING,
+    SETTINGS
 }
 
 data class SubscriptionLinkParts(

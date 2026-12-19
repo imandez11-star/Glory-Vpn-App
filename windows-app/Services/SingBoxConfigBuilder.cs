@@ -221,6 +221,13 @@ public static class SingBoxConfigBuilder
                 ["protocol"] = "dns",
                 ["action"] = "hijack-dns"
             },
+            // CRITICAL FIX: Must appear BEFORE GloryVPN.exe direct bypass!
+            // Otherwise GloryVPN's own real-tunnel health check to 127.0.0.1:10808 gets routed DIRECT.
+            new Dictionary<string, object>
+            {
+                ["inbound"] = new[] { "mixed-in" },
+                ["outbound"] = "proxy"
+            },
             new Dictionary<string, object>
             {
                 ["ip_is_private"] = true,
@@ -231,12 +238,6 @@ public static class SingBoxConfigBuilder
             {
                 ["process_name"] = new[] { "GloryVPN.exe", "sing-box.exe" },
                 ["outbound"] = "direct"
-            },
-            // Always route local test proxy traffic directly to proxy outbound
-            new Dictionary<string, object>
-            {
-                ["inbound"] = new[] { "mixed-in" },
-                ["outbound"] = "proxy"
             }
         };
 
@@ -317,7 +318,7 @@ public static class SingBoxConfigBuilder
         }
 
         // Official sing-box Windows Wintun TUN configuration:
-        // mtu 9000 + mixed stack + Full-Cone NAT + LAN exclusions prevent routing loops & Telegram/Discord drops
+        // mtu 1400 + strict_route false avoids PMTU TLS stalls & WSL/Hyper-V/LAN DNS lockouts on Windows
         var inbounds = new List<object>
         {
             new Dictionary<string, object>
@@ -326,9 +327,9 @@ public static class SingBoxConfigBuilder
                 ["tag"] = "tun-in",
                 ["interface_name"] = "GloryTUN",
                 ["address"] = new[] { "172.19.0.1/30" },
-                ["mtu"] = 9000,
+                ["mtu"] = 1400,
                 ["auto_route"] = true,
-                ["strict_route"] = true,
+                ["strict_route"] = false,
                 ["route_exclude_address"] = new[]
                 {
                     "192.168.0.0/16",
@@ -763,8 +764,10 @@ public static class SingBoxConfigBuilder
                 if (edMatch.Success && int.TryParse(edMatch.Groups[1].Value, out var edVal) && edVal > 0)
                 {
                     maxEarlyData = edVal;
-                    path = EarlyDataRegex.Replace(path, string.Empty).TrimEnd('?', '&');
-                    if (string.IsNullOrWhiteSpace(path)) path = "/";
+                    var cleaned = EarlyDataRegex.Replace(path, match =>
+                        match.Value.StartsWith('?') ? "?" : string.Empty);
+                    cleaned = cleaned.Replace("?&", "?").TrimEnd('?', '&');
+                    path = string.IsNullOrWhiteSpace(cleaned) ? "/" : cleaned;
                 }
 
                 var ws = new Dictionary<string, object>

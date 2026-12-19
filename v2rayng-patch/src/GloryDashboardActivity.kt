@@ -114,7 +114,8 @@ import java.util.concurrent.atomic.AtomicInteger
 private enum class GloryDashScreen {
     HOME,
     LOGS,
-    SPLIT_TUNNELING
+    SPLIT_TUNNELING,
+    SETTINGS
 }
 
 /**
@@ -173,6 +174,8 @@ class GloryDashboardActivity : ComponentActivity() {
 
     private var receiverRegistered = false
     private var isActivityForeground = true
+    @Volatile
+    private var offlineSentSinceResume = false
     private var lastUsageSyncMs = 0L
     private var usageEndpointBackoffUntilMs = 0L
     private var lastPresenceHeartbeatMs = 0L
@@ -495,6 +498,7 @@ class GloryDashboardActivity : ComponentActivity() {
                                 } catch (_: Throwable) {
                                 }
                             },
+                            onOpenSettings = { currentScreen = GloryDashScreen.SETTINGS },
                             onToggleTheme = { isDark = GlorySessionPrefs.toggleDarkMode(this) },
                             onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) },
                             onRequestLogout = { showLogoutDialog = true },
@@ -507,7 +511,7 @@ class GloryDashboardActivity : ComponentActivity() {
                             isPersian = isPersian,
                             logs = liveLogs,
                             health = assetHealth,
-                            onBack = { currentScreen = GloryDashScreen.HOME },
+                            onBack = { currentScreen = GloryDashScreen.SETTINGS },
                             onCopyFullReport = {
                                 runBg {
                                     val report = GloryDiagnosticsLog.collectFullReport(this)
@@ -536,7 +540,7 @@ class GloryDashboardActivity : ComponentActivity() {
                             enabled = splitEnabled,
                             bypassApps = splitBypass,
                             selectedPackages = splitPackages,
-                            onBack = { currentScreen = GloryDashScreen.HOME },
+                            onBack = { currentScreen = GloryDashScreen.SETTINGS },
                             onSave = { en, bypass, pkgs ->
                                 splitEnabled = en
                                 splitBypass = bypass
@@ -546,6 +550,44 @@ class GloryDashboardActivity : ComponentActivity() {
                                     triggerDaemonRestart()
                                 }
                             }
+                        )
+                    }
+
+                    GloryDashScreen.SETTINGS -> {
+                        GloryProductionSettingsScreen(
+                            isPersian = isPersian,
+                            bypassIran = bypassIran,
+                            splitEnabled = splitEnabled,
+                            splitCount = splitPackages.size,
+                            hasLogErrors = liveLogs.any { it.level == GloryLogLevel.ERROR },
+                            isCheckingUpdates = isCheckingUpdates,
+                            onBack = { currentScreen = GloryDashScreen.HOME },
+                            onToggleBypassIran = { enabled ->
+                                bypassIran = GlorySubscriptionBridge.setBypassIranEnabled(enabled)
+                                if (isConnected) {
+                                    triggerDaemonRestart()
+                                }
+                            },
+                            onOpenSplitTunneling = {
+                                loadSplitTunnelState()
+                                currentScreen = GloryDashScreen.SPLIT_TUNNELING
+                            },
+                            onOpenLogs = {
+                                runBg {
+                                    val health = GloryDiagnosticsLog.inspectHealth(this)
+                                    runUi { assetHealth = health }
+                                }
+                                currentScreen = GloryDashScreen.LOGS
+                            },
+                            onCheckUpdates = { checkServerMetaAsync(manual = true) },
+                            onOpenCoreSettings = {
+                                try {
+                                    startActivity(Intent(this, SettingsActivity::class.java))
+                                } catch (_: Throwable) {
+                                }
+                            },
+                            onToggleTheme = { isDark = GlorySessionPrefs.toggleDarkMode(this) },
+                            onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) }
                         )
                     }
                 }
@@ -651,14 +693,16 @@ class GloryDashboardActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isActivityForeground = true
+        offlineSentSinceResume = false
         GlorySubscriptionBridge.registerUiClient(this)
-        reportPresenceAsync(action = "online", vpnConnected = isConnected, force = false)
+        reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
     }
 
     override fun onStop() {
         super.onStop()
         isActivityForeground = false
-        if (!isConnected) {
+        if (!isConnected && !isChangingConfigurations && !offlineSentSinceResume) {
+            offlineSentSinceResume = true
             sendOfflinePresenceDetached()
         }
         // Pending bytes are safely persisted in MMKV; only spend a KV write on background if >= 25 MB & 5 min elapsed
@@ -669,7 +713,8 @@ class GloryDashboardActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (!isConnected) {
+        if (!isConnected && !isChangingConfigurations && !offlineSentSinceResume) {
+            offlineSentSinceResume = true
             sendOfflinePresenceDetached()
         }
         mainHandler.removeCallbacks(timerTicker)
@@ -1419,6 +1464,7 @@ private fun GloryHomeScaffold(
     onCheckUpdates: () -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenCoreSettings: () -> Unit,
+    onOpenSettings: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleLanguage: () -> Unit,
     onRequestLogout: () -> Unit,
@@ -1444,37 +1490,18 @@ private fun GloryHomeScaffold(
             GloryProductionDrawer(
                 isPersian = isPersian,
                 sub = sub,
-                bypassIran = bypassIran,
                 liveSessionBytes = liveSessionBytes,
                 pendingTrafficBytes = pendingTrafficBytes,
-                splitEnabled = splitEnabled,
-                splitCount = splitCount,
                 hasLogErrors = hasLogErrors,
                 presence = presence,
-                isCheckingUpdates = isCheckingUpdates,
                 onCopySubLink = {
                     onCopySubLink()
                     scope.launch { drawerState.close() }
                 },
-                onToggleBypassIran = onToggleBypassIran,
-                onOpenSplitTunneling = {
+                onOpenSettings = {
                     scope.launch { drawerState.close() }
-                    onOpenSplitTunneling()
+                    onOpenSettings()
                 },
-                onOpenLogs = {
-                    scope.launch { drawerState.close() }
-                    onOpenLogs()
-                },
-                onCheckUpdates = {
-                    scope.launch { drawerState.close() }
-                    onCheckUpdates()
-                },
-                onOpenCoreSettings = {
-                    scope.launch { drawerState.close() }
-                    onOpenCoreSettings()
-                },
-                onToggleTheme = onToggleTheme,
-                onToggleLanguage = onToggleLanguage,
                 onRequestLogout = {
                     scope.launch { drawerState.close() }
                     onRequestLogout()
@@ -1832,14 +1859,12 @@ private fun ProdSubscriberSummaryStrip(
     val palette = LocalGloryPalette.current
     val expireStr = GloryJalali.formatExpireDate(sub.expireAt, isPersian)
     val effectiveUsed = (sub.usedBytes + pendingTrafficBytes).coerceAtLeast(0L)
-    val usedStr = GloryJalali.formatBytes(effectiveUsed, isPersian)
-    val quotaText = if (sub.isUnlimitedQuota) {
-        if (isPersian) "$usedStr / نامحدود" else "$usedStr / Unlimited"
-    } else {
-        val totalFmt = if (sub.totalGB % 1.0 == 0.0) sub.totalGB.toInt().toString() else String.format(Locale.US, "%.1f", sub.totalGB)
-        val totalDisp = if (isPersian) GloryJalali.toPersianDigits("$totalFmt GB") else "$totalFmt GB"
-        "$usedStr / $totalDisp"
-    }
+    val quotaText = GloryJalali.formatQuotaRatio(
+        usedBytes = effectiveUsed,
+        totalGB = sub.totalGB,
+        isUnlimited = sub.isUnlimitedQuota,
+        isPersian = isPersian
+    )
 
     Row(
         modifier = Modifier.fillMaxWidth(),

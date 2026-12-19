@@ -33,6 +33,7 @@ import com.example.ui.screens.GloryUpdateDialog
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.SessionCheckingScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplitTunnelingScreen
 import com.example.ui.theme.GloryVpnTheme
 import com.example.util.GloryServerExtras
@@ -110,7 +111,7 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
-                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded(isChangingConfigurations)
                         else -> Unit
                     }
                 }
@@ -198,7 +199,7 @@ class MainActivity : ComponentActivity() {
                                 DashboardDestination.LOGS -> {
                                     LogsScreen(
                                         logs = uiState.logs,
-                                        onBack = { viewModel.navigateTo(DashboardDestination.HOME) },
+                                        onBack = { viewModel.navigateTo(DashboardDestination.SETTINGS) },
                                         onClearLogs = viewModel::clearLogs,
                                         onCopiedToast = { msg -> viewModel.showTransientBanner(msg, isError = false) }
                                     )
@@ -209,11 +210,28 @@ class MainActivity : ComponentActivity() {
                                         config = uiState.splitTunnelConfig,
                                         installedApps = uiState.installedApps,
                                         isLoadingApps = uiState.isLoadingApps,
-                                        onBack = { viewModel.navigateTo(DashboardDestination.HOME) },
+                                        onBack = { viewModel.navigateTo(DashboardDestination.SETTINGS) },
                                         onToggleEnabled = viewModel::setSplitTunnelEnabled,
                                         onChangeMode = viewModel::setSplitTunnelMode,
                                         onTogglePackage = viewModel::toggleSplitTunnelPackage,
                                         onSetPackages = viewModel::setSplitTunnelPackages
+                                    )
+                                }
+
+                                DashboardDestination.SETTINGS -> {
+                                    SettingsScreen(
+                                        bypassIran = uiState.bypassIran,
+                                        splitConfig = uiState.splitTunnelConfig,
+                                        hasLogErrors = uiState.logs.any { it.level == com.example.model.LogLevel.ERROR },
+                                        isCheckingUpdates = uiState.isCheckingUpdates,
+                                        appVersionText = uiState.appVersionText,
+                                        onBack = { viewModel.navigateTo(DashboardDestination.HOME) },
+                                        onToggleBypassIran = viewModel::toggleBypassIran,
+                                        onOpenSplitTunneling = { viewModel.navigateTo(DashboardDestination.SPLIT_TUNNELING) },
+                                        onOpenLogs = { viewModel.navigateTo(DashboardDestination.LOGS) },
+                                        onToggleTheme = viewModel::toggleThemeMode,
+                                        onToggleLanguage = viewModel::toggleLanguage,
+                                        onCheckUpdates = { viewModel.checkServerMeta(manual = true) }
                                     )
                                 }
                             }

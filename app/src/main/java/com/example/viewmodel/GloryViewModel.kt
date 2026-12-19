@@ -130,6 +130,8 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     private var isSyncingUsage: Boolean = false
     @Volatile
     private var isAppInForeground: Boolean = true
+    @Volatile
+    private var offlineSentSinceForeground: Boolean = false
     private val logIdCounter = AtomicLong(1L)
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
 
@@ -916,18 +918,10 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         val currentSub = _uiState.value.subscription
+        if (currentSub != null) {
+            sendOfflinePresenceDetached(currentSub)
+        }
         viewModelScope.launch {
-            if (currentSub != null) {
-                repository.reportPresence(
-                    panelOrigin = currentSub.panelOrigin,
-                    token = currentSub.token,
-                    action = "offline",
-                    deviceId = stableDeviceId,
-                    deviceName = deviceDisplayName,
-                    appVersion = localVersionName,
-                    vpnConnected = false
-                )
-            }
             stopVpnService()
             preferencesStore.clearSession()
             appendLog("AUTH", "Signed out of subscription", LogLevel.INFO)
@@ -1168,6 +1162,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         isAppInForeground = true
+        offlineSentSinceForeground = false
         if (_uiState.value.authState is AuthState.Authenticated) {
             reportPresenceAsync(
                 action = "online",
@@ -1177,12 +1172,38 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onAppBackgrounded() {
+    fun onAppBackgrounded(isChangingConfigurations: Boolean = false) {
+        if (isChangingConfigurations) return
         isAppInForeground = false
         val isVpnActive = _uiState.value.connectionState is ConnectionState.Connected ||
             GloryVpnService.activeTunnel.value.isRunning
         if (_uiState.value.authState is AuthState.Authenticated && !isVpnActive) {
-            reportPresenceAsync(action = "offline", vpnConnected = false, force = true)
+            val sub = _uiState.value.subscription ?: return
+            if (!offlineSentSinceForeground) {
+                offlineSentSinceForeground = true
+                sendOfflinePresenceDetached(sub)
+            }
+        }
+    }
+
+    private fun sendOfflinePresenceDetached(sub: SubscriptionInfo) {
+        val origin = sub.panelOrigin
+        val token = sub.token
+        val devId = stableDeviceId
+        val devName = deviceDisplayName
+        val ver = localVersionName
+        Thread {
+            repository.reportOfflinePresenceBlocking(
+                panelOrigin = origin,
+                token = token,
+                deviceId = devId,
+                deviceName = devName,
+                appVersion = ver
+            )
+        }.apply {
+            name = "glory-offline-presence"
+            isDaemon = true
+            start()
         }
     }
 
@@ -1431,6 +1452,13 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        val isVpnActive = _uiState.value.connectionState is ConnectionState.Connected ||
+            GloryVpnService.activeTunnel.value.isRunning
+        val sub = _uiState.value.subscription
+        if (!isVpnActive && sub != null && !offlineSentSinceForeground) {
+            offlineSentSinceForeground = true
+            sendOfflinePresenceDetached(sub)
+        }
         stopTimer()
         pingAllJob?.cancel()
         updateDownloadJob?.cancel()

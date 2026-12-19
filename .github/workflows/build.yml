@@ -356,13 +356,14 @@ jobs:
             "/DOutputFileName=GloryVPN-$tag-Windows-x64-Setup" `
             "windows-app/installer/GloryVPN.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
-          Copy-Item "windows-app/dist/GloryVPN-$tag-Windows-x64-Setup.exe" -Destination "release_windows/" -Force
-          $hashes = Get-ChildItem -Path "release_windows" -File |
+          Copy-Item "windows-app/dist/GloryVPN-$tag-Windows-x64-Setup.exe" -Destination "release_windows/" -Force -ErrorAction Stop
+          $hashes = @(Get-ChildItem -Path "release_windows" -File |
             Where-Object { $_.Extension -in '.exe', '.zip' } |
             ForEach-Object {
               $h = Get-FileHash -Path $_.FullName -Algorithm SHA256
               "$($h.Hash.ToLower())  $($_.Name)"
-            }
+            })
+          if ($hashes.Count -lt 2) { throw "Expected both installer EXE and portable ZIP in release_windows, found $($hashes.Count)" }
           $hashes | Set-Content -Encoding ascii -Path "release_windows/SHA256SUMS-Windows.txt"
           Get-ChildItem release_windows
 

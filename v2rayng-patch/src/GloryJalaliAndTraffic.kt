@@ -167,7 +167,42 @@ object GloryJalali {
             safe >= 1_024L -> String.format(Locale.US, "%.0f KB", safe / 1_024.0)
             else -> "$safe B"
         }
-        return if (isPersian) toPersianDigits(raw) else raw
+        return if (isPersian) "\u2066${toPersianDigits(raw)}\u2069" else raw
+    }
+
+    fun formatQuotaRatio(
+        usedBytes: Long,
+        totalGB: Double,
+        isUnlimited: Boolean,
+        isPersian: Boolean
+    ): String {
+        val usedText = formatBytes(usedBytes, isPersian)
+        if (isUnlimited || totalGB <= 0.0) {
+            return if (isPersian) "$usedText از نامحدود" else "$usedText / Unlimited"
+        }
+        val totalFmt = if (totalGB % 1.0 == 0.0) {
+            totalGB.toInt().toString()
+        } else {
+            String.format(Locale.US, "%.1f", totalGB)
+        }
+        val totalDisplay = if (isPersian) {
+            "\u2066${toPersianDigits("$totalFmt GB")}\u2069"
+        } else {
+            "$totalFmt GB"
+        }
+        return if (isPersian) "$usedText از $totalDisplay" else "$usedText / $totalDisplay"
+    }
+
+    fun formatDeviceRatio(onlineCount: Int, maxDevices: Int, isPersian: Boolean): String {
+        return if (maxDevices > 0) {
+            if (isPersian) {
+                "${toPersianDigits(onlineCount.toString())} از ${toPersianDigits(maxDevices.toString())}"
+            } else {
+                "$onlineCount / $maxDevices"
+            }
+        } else {
+            if (isPersian) toPersianDigits(onlineCount.toString()) else onlineCount.toString()
+        }
     }
 }
 

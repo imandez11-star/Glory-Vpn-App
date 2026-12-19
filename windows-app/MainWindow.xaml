@@ -11,7 +11,7 @@
         ResizeMode="CanResize"
         Background="{DynamicResource BgBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}"
-        FontFamily="Segoe UI, Tahoma, sans-serif">
+        FontFamily="pack://application:,,,/Assets/Fonts/#Vazirmatn, Segoe UI, Tahoma">
 
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="46"
@@ -289,15 +289,15 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" HorizontalAlignment="Center">
                                             <TextBlock x:Name="TimerCaption" Text="مدت" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" HorizontalAlignment="Center"/>
-                                            <TextBlock x:Name="TimerValueText" Text="۰۰:۰۰:۰۰" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="TimerValueText" Text="۰۰:۰۰:۰۰" FlowDirection="LeftToRight" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Center">
                                             <TextBlock x:Name="DownCaption" Text="↓ دانلود" FontSize="10.5" Foreground="{DynamicResource EmeraldBrush}" HorizontalAlignment="Center"/>
-                                            <TextBlock x:Name="DownSpeedText" Text="0 B/s" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="DownSpeedText" Text="0 B/s" FlowDirection="LeftToRight" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2" HorizontalAlignment="Center">
                                             <TextBlock x:Name="UpCaption" Text="↑ آپلود" FontSize="10.5" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center"/>
-                                            <TextBlock x:Name="UpSpeedText" Text="0 B/s" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="UpSpeedText" Text="0 B/s" FlowDirection="LeftToRight" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center"/>
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -686,6 +686,112 @@
                         </ScrollViewer>
                     </Border>
                 </Grid>
+                <!-- SUB-PAGE D: CONSOLIDATED SETTINGS -->
+                <Grid x:Name="SettingsPage" Grid.Row="1" Margin="18,14,18,16" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,14">
+                        <Button Style="{StaticResource SubtleButton}" Click="BackToHome_Click" Content="←" Margin="0,0,12,0" Padding="12,6"/>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="SettingsPageTitle" Text="تنظیمات" FontSize="18" FontWeight="Bold"/>
+                            <TextBlock x:Name="SettingsPageSubtitle" Text="مدیریت مسیریابی، ابزارها، ظاهر و بروزرسانی برنامه" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel MaxWidth="680" HorizontalAlignment="Stretch">
+                            <TextBlock x:Name="SettingsRoutingSection" Text="مسیریابی و ابزارها" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentHoverBrush}" Margin="4,0,0,8"/>
+
+                            <!-- Bypass Iran Sites & IPs Toggle -->
+                            <Border Background="{DynamicResource CardBrush}"
+                                    BorderBrush="{DynamicResource EmeraldBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="16,12"
+                                    Margin="0,0,0,10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                        <TextBlock x:Name="DrawerBypassIranTitle" Text="دور زدن سایت‌ها و آی‌پی‌های ایران" FontWeight="Bold" FontSize="13.5" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="DrawerBypassIranSub" Text="سایت‌های ایرانی و بانکی مستقیم باز می‌شوند" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="DrawerBypassIranToggle"
+                                              Grid.Column="1"
+                                              Style="{StaticResource ToggleSwitch}"
+                                              IsChecked="True"
+                                              Click="BypassIranToggle_Click"
+                                              VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+
+                            <Button x:Name="NavSplitBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavSplit_Click" Content="🔀  اسپلیت تانلینگ (Discord Pro)" Margin="0,0,0,10" Padding="16,12"/>
+                            <Button x:Name="NavLogsBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavLogs_Click" Content="📜  لاگ زنده و عیب‌یابی" Margin="0,0,0,16" Padding="16,12"/>
+
+                            <TextBlock x:Name="SettingsAppearanceSection" Text="ظاهر و سیستم" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentHoverBrush}" Margin="4,0,0,8"/>
+
+                            <!-- Dark Mode Toggle -->
+                            <Border Background="{DynamicResource CardBrush}"
+                                    BorderBrush="{DynamicResource BorderBrushTheme}"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="16,12"
+                                    Margin="0,0,0,10">
+                                <Grid>
+                                    <TextBlock x:Name="DrawerThemeLabel" Text="حالت تاریک (Dark Mode)" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                    <CheckBox x:Name="DrawerThemeToggle"
+                                              Style="{StaticResource ToggleSwitch}"
+                                              HorizontalAlignment="Right"
+                                              IsChecked="True"
+                                              Click="ToggleTheme_Click"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Launch on Windows Startup Toggle -->
+                            <Border Background="{DynamicResource CardBrush}"
+                                    BorderBrush="{DynamicResource BorderBrushTheme}"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="16,12"
+                                    Margin="0,0,0,10">
+                                <Grid>
+                                    <TextBlock x:Name="DrawerStartupLabel" Text="اجرا با روشن شدن ویندوز" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                    <CheckBox x:Name="DrawerStartupToggle"
+                                              Style="{StaticResource ToggleSwitch}"
+                                              HorizontalAlignment="Right"
+                                              Click="StartupToggle_Click"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Language Switcher -->
+                            <Button x:Name="DrawerLangBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="ToggleLang_Click" Content="🌐  تغییر زبان (English)" Padding="16,12" Margin="0,0,0,16"/>
+
+                            <TextBlock x:Name="SettingsAboutSection" Text="بروزرسانی و درباره برنامه" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentHoverBrush}" Margin="4,0,0,8"/>
+                            <Button x:Name="DrawerCheckUpdateBtn"
+                                    Style="{StaticResource SubtleButton}"
+                                    HorizontalContentAlignment="Left"
+                                    Click="CheckUpdateManual_Click"
+                                    Content="⬇  بررسی آپدیت جدید"
+                                    Padding="16,12"
+                                    Margin="0,0,0,10"/>
+                            <Border Background="{DynamicResource ElevatedBrush}"
+                                    BorderBrush="{DynamicResource BorderBrushTheme}"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="16,11">
+                                <Grid>
+                                    <TextBlock x:Name="SettingsVersionLabel" Text="نسخه برنامه" FontSize="12.5" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="SettingsVersionValue" Text="v2.0.0" FlowDirection="LeftToRight" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Grid>
 
             <!-- ==================== SLIDE-OUT NAVIGATION DRAWER OVERLAY ==================== -->
@@ -714,7 +820,7 @@
                                 BorderThickness="1"
                                 CornerRadius="16"
                                 Padding="14"
-                                Margin="0,0,0,14">
+                                Margin="0,0,0,16">
                             <StackPanel>
                                 <Grid Margin="0,0,0,8">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -728,92 +834,25 @@
                                         <TextBlock Text="✕" FontSize="12"/>
                                     </Button>
                                 </Grid>
-                                <TextBlock x:Name="DrawerExpireText" Text="انقضا: --" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,2"/>
+                                <TextBlock x:Name="DrawerExpireText" Text="انقضا: --" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,3"/>
                                 <TextBlock x:Name="DrawerQuotaText" Text="حجم: --" FontSize="12" Foreground="{DynamicResource EmeraldBrush}" FontWeight="SemiBold"/>
                                 <TextBlock x:Name="DrawerPresenceText" Text="" FontSize="11.5" Foreground="{DynamicResource AccentHoverBrush}" Margin="0,4,0,0" Visibility="Collapsed"/>
                             </StackPanel>
                         </Border>
 
-                        <!-- Drawer Menu & Toggles -->
+                        <!-- Clean Drawer Menu (All settings consolidated inside Settings) -->
                         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                             <StackPanel>
-                                <Button x:Name="NavHomeBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavHome_Click" Content="🏠  صفحه اصلی" Margin="0,0,0,8" Padding="14,11"/>
-                                <Button x:Name="NavSplitBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavSplit_Click" Content="🔀  اسپلیت تانلینگ (Discord Pro)" Margin="0,0,0,8" Padding="14,11"/>
-                                <Button x:Name="NavLogsBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavLogs_Click" Content="📜  لاگ زنده و عیب‌یابی" Margin="0,0,0,14" Padding="14,11"/>
-
-                                <!-- Bypass Iran Sites & IPs Toggle (Moved Here inside Drawer!) -->
-                                <Border Background="{DynamicResource CardBrush}"
-                                        BorderBrush="{DynamicResource EmeraldBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="14"
-                                        Padding="12,10"
-                                        Margin="0,0,0,10">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                                            <TextBlock x:Name="DrawerBypassIranTitle" Text="دور زدن سایت‌ها و آی‌پی‌های ایران" FontWeight="Bold" FontSize="12.5" TextWrapping="Wrap"/>
-                                            <TextBlock x:Name="DrawerBypassIranSub" Text="سایت‌های ایرانی و بانکی مستقیم باز می‌شوند" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                        </StackPanel>
-                                        <CheckBox x:Name="DrawerBypassIranToggle"
-                                                  Grid.Column="1"
-                                                  Style="{StaticResource ToggleSwitch}"
-                                                  IsChecked="True"
-                                                  Click="BypassIranToggle_Click"
-                                                  VerticalAlignment="Center"/>
-                                    </Grid>
-                                </Border>
-
-                                <!-- Dark Mode Toggle -->
-                                <Border Background="{DynamicResource CardBrush}"
-                                        BorderBrush="{DynamicResource BorderBrushTheme}"
-                                        BorderThickness="1"
-                                        CornerRadius="14"
-                                        Padding="12,10"
-                                        Margin="0,0,0,10">
-                                    <Grid>
-                                        <TextBlock x:Name="DrawerThemeLabel" Text="حالت تاریک (Dark Mode)" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="DrawerThemeToggle"
-                                                  Style="{StaticResource ToggleSwitch}"
-                                                  HorizontalAlignment="Right"
-                                                  IsChecked="True"
-                                                  Click="ToggleTheme_Click"/>
-                                    </Grid>
-                                </Border>
-
-                                <!-- Launch on Windows Startup Toggle -->
-                                <Border Background="{DynamicResource CardBrush}"
-                                        BorderBrush="{DynamicResource BorderBrushTheme}"
-                                        BorderThickness="1"
-                                        CornerRadius="14"
-                                        Padding="12,10"
-                                        Margin="0,0,0,10">
-                                    <Grid>
-                                        <TextBlock x:Name="DrawerStartupLabel" Text="اجرا با روشن شدن ویندوز" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center"/>
-                                        <CheckBox x:Name="DrawerStartupToggle"
-                                                  Style="{StaticResource ToggleSwitch}"
-                                                  HorizontalAlignment="Right"
-                                                  Click="StartupToggle_Click"/>
-                                    </Grid>
-                                </Border>
-
-                                <!-- Language Switcher -->
-                                <Button x:Name="DrawerLangBtn" Style="{StaticResource SubtleButton}" Click="ToggleLang_Click" Content="🌐  تغییر زبان (فارسی / English)" Padding="14,10" Margin="0,0,0,10"/>
+                                <Button x:Name="NavHomeBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavHome_Click" Content="🏠  صفحه اصلی" Margin="0,0,0,10" Padding="14,12"/>
+                                <Button x:Name="NavSettingsBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavSettings_Click" Content="⚙  تنظیمات" Margin="0,0,0,10" Padding="14,12"/>
                             </StackPanel>
                         </ScrollViewer>
 
-                        <!-- Drawer Footer: Version + Sign Out -->
+                        <!-- Drawer Footer: Version + Sign Out + Full Exit -->
                         <StackPanel Grid.Row="2" Margin="0,12,0,0">
-                            <Button x:Name="DrawerCheckUpdateBtn"
-                                    Style="{StaticResource SubtleButton}"
-                                    Click="CheckUpdateManual_Click"
-                                    Content="⬇  بررسی آپدیت جدید"
-                                    Padding="12,9"
-                                    Margin="0,0,0,8"/>
                             <TextBlock x:Name="DrawerVersionText"
                                        Text="Glory VPN v2.0.0 • Windows"
+                                       FlowDirection="LeftToRight"
                                        FontSize="11.5"
                                        Foreground="{DynamicResource TextMutedBrush}"
                                        HorizontalAlignment="Center"
@@ -824,7 +863,13 @@
                                     BorderBrush="{DynamicResource DangerBrush}"
                                     Click="SignOut_Click"
                                     Content="خروج از حساب کاربری"
-                                    Padding="12,10"/>
+                                    Padding="12,10"
+                                    Margin="0,0,0,8"/>
+                            <Button x:Name="DrawerExitBtn"
+                                    Style="{StaticResource SubtleButton}"
+                                    Click="ExitApp_Click"
+                                    Content="بستن کامل برنامه"
+                                    Padding="12,9"/>
                         </StackPanel>
                     </Grid>
                 </Border>

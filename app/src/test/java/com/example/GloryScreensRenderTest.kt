@@ -99,7 +99,33 @@ class GloryScreensRenderTest {
         composeRule.onNodeWithTag("open_drawer_button").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("drawer_subscriber_card").assertExists()
-        composeRule.onNodeWithTag("drawer_check_updates").assertExists()
+        composeRule.onNodeWithTag("drawer_settings").assertExists()
+    }
+
+    @Test
+    fun `settings screen renders cleanly in persian dark mode`() {
+        composeRule.setContent {
+            GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.DARK) {
+                com.example.ui.screens.SettingsScreen(
+                    bypassIran = true,
+                    splitConfig = SplitTunnelConfig(enabled = true, selectedPackages = setOf("com.example")),
+                    hasLogErrors = true,
+                    isCheckingUpdates = false,
+                    appVersionText = "v2.0.0 (2)",
+                    onBack = {},
+                    onToggleBypassIran = {},
+                    onOpenSplitTunneling = {},
+                    onOpenLogs = {},
+                    onToggleTheme = {},
+                    onToggleLanguage = {},
+                    onCheckUpdates = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_bypass_iran_toggle").assertExists()
+        composeRule.onNodeWithTag("settings_split_tunneling").assertExists()
+        composeRule.onNodeWithTag("settings_check_updates").assertExists()
     }
 
     @Test

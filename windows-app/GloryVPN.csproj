@@ -25,6 +25,7 @@
   <ItemGroup>
     <Resource Include="Assets\glory_logo.png" />
     <Resource Include="Assets\glory_vpn.ico" />
+    <Resource Include="Assets\Fonts\Vazirmatn.ttf" />
     <Content Include="Assets\glory_vpn.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

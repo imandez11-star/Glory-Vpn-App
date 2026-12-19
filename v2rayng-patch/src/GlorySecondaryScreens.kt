@@ -101,22 +101,12 @@ data class GloryInstalledApp(
 fun GloryProductionDrawer(
     isPersian: Boolean,
     sub: GlorySubInfo,
-    bypassIran: Boolean,
     liveSessionBytes: Long,
     pendingTrafficBytes: Long,
-    splitEnabled: Boolean,
-    splitCount: Int,
     hasLogErrors: Boolean,
     presence: GloryPresenceResult?,
-    isCheckingUpdates: Boolean,
     onCopySubLink: () -> Unit,
-    onToggleBypassIran: (Boolean) -> Unit,
-    onOpenSplitTunneling: () -> Unit,
-    onOpenLogs: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onOpenCoreSettings: () -> Unit,
-    onToggleTheme: () -> Unit,
-    onToggleLanguage: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRequestLogout: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
@@ -135,7 +125,7 @@ fun GloryProductionDrawer(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Brand header
             Row(
@@ -268,19 +258,12 @@ fun GloryProductionDrawer(
                     } else {
                         (effectiveUsed.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                     }
-                    val totalFmt = if (sub.totalGB % 1.0 == 0.0) {
-                        sub.totalGB.toInt().toString()
-                    } else {
-                        String.format(Locale.US, "%.1f", sub.totalGB)
-                    }
-                    val quotaValue = if (sub.isUnlimitedQuota) {
-                        val usedFmt = GloryJalali.formatBytes(effectiveUsed, isPersian)
-                        if (isPersian) "$usedFmt / نامحدود" else "$usedFmt / Unlimited"
-                    } else {
-                        val usedFmt = GloryJalali.formatBytes(effectiveUsed, isPersian)
-                        val totalDisp = if (isPersian) GloryJalali.toPersianDigits("$totalFmt GB") else "$totalFmt GB"
-                        "$usedFmt / $totalDisp"
-                    }
+                    val quotaValue = GloryJalali.formatQuotaRatio(
+                        usedBytes = effectiveUsed,
+                        totalGB = sub.totalGB,
+                        isUnlimited = sub.isUnlimitedQuota,
+                        isPersian = isPersian
+                    )
                     DrawerInfoRow(
                         label = if (isPersian) "حجم مصرفی" else "Data Quota",
                         value = quotaValue,
@@ -314,18 +297,16 @@ fun GloryProductionDrawer(
                     if (maxDev > 0 || onlineCnt > 0 || clientIp.isNotBlank()) {
                         HorizontalDivider(color = palette.border)
                         if (maxDev > 0 || onlineCnt > 0) {
-                            val devText = if (maxDev > 0) "$onlineCnt / $maxDev" else "$onlineCnt"
                             DrawerInfoRow(
                                 label = if (isPersian) "دستگاه‌های آنلاین" else "Online Devices",
-                                value = if (isPersian) GloryJalali.toPersianDigits(devText) else devText,
-                                valueColor = if (presence?.allowed == false) palette.crimson else palette.accent,
-                                mono = true
+                                value = GloryJalali.formatDeviceRatio(onlineCnt, maxDev, isPersian),
+                                valueColor = if (presence?.allowed == false) palette.crimson else palette.accent
                             )
                         }
                         if (clientIp.isNotBlank()) {
                             DrawerInfoRow(
                                 label = if (isPersian) "آی‌پی اتصال" else "Client IP",
-                                value = clientIp,
+                                value = "\u2066$clientIp\u2069",
                                 valueColor = palette.emerald,
                                 mono = true
                             )
@@ -334,168 +315,15 @@ fun GloryProductionDrawer(
                 }
             }
 
-            // Bypass Iran Sites & IPs Toggle
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onToggleBypassIran(!bypassIran) },
-                shape = RoundedCornerShape(14.dp),
-                color = if (bypassIran) palette.emeraldContainer.copy(alpha = 0.55f) else palette.card,
-                border = BorderStroke(1.dp, if (bypassIran) palette.emerald.copy(alpha = 0.45f) else palette.border)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = GloryIcons.Shield,
-                            contentDescription = null,
-                            tint = if (bypassIran) palette.emerald else palette.textMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column {
-                            Text(
-                                text = if (isPersian) "دور زدن سایت‌های ایران" else "Bypass Iran Sites & IPs",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isPersian) "اتصال مستقیم بانک‌ها و سایت‌های .ir" else "Direct routing for .ir & Iranian IPs",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = bypassIran,
-                        onCheckedChange = onToggleBypassIran,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = palette.onAccent,
-                            checkedTrackColor = palette.emerald
-                        )
-                    )
-                }
-            }
-
-            // Split Tunneling
-            val splitBadge = if (splitEnabled) {
-                if (isPersian) "$splitCount برنامه" else "$splitCount apps"
-            } else {
-                if (isPersian) "خاموش" else "Off"
-            }
+            // Single consolidated Settings entry
             ProdDrawerItem(
-                icon = GloryIcons.SplitTunnel,
+                icon = GloryIcons.Settings,
                 iconTint = palette.accent,
-                title = if (isPersian) "تونل‌زنی انتخابی (Split Tunneling)" else "Split Tunneling",
-                badgeText = splitBadge,
-                badgeColor = if (splitEnabled) palette.emerald else palette.textMuted,
-                badgeBg = if (splitEnabled) palette.emeraldContainer else palette.elevated,
-                onClick = onOpenSplitTunneling
-            )
-
-            // Live Logs
-            ProdDrawerItem(
-                icon = GloryIcons.Terminal,
-                iconTint = if (hasLogErrors) palette.crimson else palette.amber,
-                title = if (isPersian) "لاگ زنده و عیب‌یابی" else "Live Connection Logs",
+                title = if (isPersian) "تنظیمات" else "Settings",
                 badgeText = if (hasLogErrors) "!" else null,
                 badgeColor = palette.crimson,
                 badgeBg = palette.crimsonContainer,
-                onClick = onOpenLogs
-            )
-
-            // Check for Updates
-            ProdDrawerItem(
-                icon = GloryIcons.Download,
-                iconTint = palette.emerald,
-                title = if (isCheckingUpdates) {
-                    if (isPersian) "در حال بررسی بروزرسانی..." else "Checking updates..."
-                } else {
-                    if (isPersian) "بررسی بروزرسانی جدید" else "Check for Updates"
-                },
-                onClick = onCheckUpdates
-            )
-
-            // Core Settings (v2rayNG native SettingsActivity)
-            ProdDrawerItem(
-                icon = GloryIcons.Settings,
-                iconTint = palette.textMuted,
-                title = if (isPersian) "تنظیمات هسته Xray" else "Xray Core Settings",
-                onClick = onOpenCoreSettings
-            )
-
-            HorizontalDivider(color = palette.border)
-
-            // Dark / Light Mode Toggle
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onToggleTheme),
-                shape = RoundedCornerShape(14.dp),
-                color = palette.card,
-                border = BorderStroke(1.dp, palette.border)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (palette.isDark) GloryIcons.Moon else GloryIcons.Sun,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = if (palette.isDark) {
-                                if (isPersian) "حالت شب (Dark)" else "Dark Mode"
-                            } else {
-                                if (isPersian) "حالت روز (Light)" else "Light Mode"
-                            },
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = palette.textPrimary
-                        )
-                    }
-                    Switch(
-                        checked = palette.isDark,
-                        onCheckedChange = { onToggleTheme() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = palette.onAccent,
-                            checkedTrackColor = palette.accent
-                        )
-                    )
-                }
-            }
-
-            // Language Switcher
-            ProdDrawerItem(
-                icon = GloryIcons.Globe,
-                iconTint = palette.accent,
-                title = if (isPersian) "زبان برنامه" else "Language",
-                badgeText = if (isPersian) "EN" else "فارسی",
-                badgeColor = palette.accent,
-                badgeBg = palette.accentContainer,
-                onClick = onToggleLanguage
+                onClick = onOpenSettings
             )
 
             // Logout
@@ -507,6 +335,7 @@ fun GloryProductionDrawer(
                 onClick = onRequestLogout
             )
 
+            Spacer(modifier = Modifier.weight(1f))
             Spacer(modifier = Modifier.height(10.dp))
 
             // App Version Card
@@ -529,12 +358,281 @@ fun GloryProductionDrawer(
                         color = palette.textMuted
                     )
                     Text(
-                        text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        text = "\u2066v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069",
                         fontFamily = GloryMonoFont,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.textPrimary
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GloryProductionSettingsScreen(
+    isPersian: Boolean,
+    bypassIran: Boolean,
+    splitEnabled: Boolean,
+    splitCount: Int,
+    hasLogErrors: Boolean,
+    isCheckingUpdates: Boolean,
+    onBack: () -> Unit,
+    onToggleBypassIran: (Boolean) -> Unit,
+    onOpenSplitTunneling: () -> Unit,
+    onOpenLogs: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onOpenCoreSettings: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onToggleLanguage: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val palette = LocalGloryPalette.current
+
+    Scaffold(
+        containerColor = palette.background,
+        contentWindowInsets = WindowInsets.safeDrawing
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 620.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(imageVector = GloryIcons.Back, contentDescription = "Back", tint = palette.textPrimary)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isPersian) "تنظیمات" else "Settings",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = if (isPersian) "مسیریابی، ابزارها، ظاهر و بروزرسانی برنامه" else "Routing, tools, appearance & updates",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (isPersian) "مسیریابی و ابزارها" else "Routing & Tools",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = palette.accent,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+                )
+
+                // Bypass Iran Sites & IPs Toggle
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onToggleBypassIran(!bypassIran) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (bypassIran) palette.emeraldContainer.copy(alpha = 0.55f) else palette.card,
+                    border = BorderStroke(1.dp, if (bypassIran) palette.emerald.copy(alpha = 0.45f) else palette.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = GloryIcons.Shield,
+                                contentDescription = null,
+                                tint = if (bypassIran) palette.emerald else palette.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = if (isPersian) "دور زدن سایت‌های ایران" else "Bypass Iran Sites & IPs",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isPersian) "اتصال مستقیم بانک‌ها و سایت‌های .ir" else "Direct routing for .ir & Iranian IPs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = bypassIran,
+                            onCheckedChange = onToggleBypassIran,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = palette.onAccent,
+                                checkedTrackColor = palette.emerald
+                            )
+                        )
+                    }
+                }
+
+                val splitBadge = if (splitEnabled) {
+                    if (isPersian) "${GloryJalali.toPersianDigits(splitCount.toString())} برنامه" else "$splitCount apps"
+                } else {
+                    if (isPersian) "خاموش" else "Off"
+                }
+                ProdDrawerItem(
+                    icon = GloryIcons.SplitTunnel,
+                    iconTint = palette.accent,
+                    title = if (isPersian) "تونل‌زنی انتخابی (Split Tunneling)" else "Split Tunneling",
+                    badgeText = splitBadge,
+                    badgeColor = if (splitEnabled) palette.emerald else palette.textMuted,
+                    badgeBg = if (splitEnabled) palette.emeraldContainer else palette.elevated,
+                    onClick = onOpenSplitTunneling
+                )
+
+                ProdDrawerItem(
+                    icon = GloryIcons.Terminal,
+                    iconTint = if (hasLogErrors) palette.crimson else palette.amber,
+                    title = if (isPersian) "لاگ زنده و عیب‌یابی" else "Live Connection Logs",
+                    badgeText = if (hasLogErrors) "!" else null,
+                    badgeColor = palette.crimson,
+                    badgeBg = palette.crimsonContainer,
+                    onClick = onOpenLogs
+                )
+
+                ProdDrawerItem(
+                    icon = GloryIcons.Settings,
+                    iconTint = palette.textMuted,
+                    title = if (isPersian) "تنظیمات هسته Xray" else "Xray Core Settings",
+                    onClick = onOpenCoreSettings
+                )
+
+                Text(
+                    text = if (isPersian) "ظاهر و زبان" else "Appearance & Language",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = palette.accent,
+                    modifier = Modifier.padding(start = 6.dp, top = 6.dp)
+                )
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onToggleTheme),
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.card,
+                    border = BorderStroke(1.dp, palette.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (palette.isDark) GloryIcons.Moon else GloryIcons.Sun,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = if (palette.isDark) {
+                                    if (isPersian) "حالت شب (Dark)" else "Dark Mode"
+                                } else {
+                                    if (isPersian) "حالت روز (Light)" else "Light Mode"
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = palette.textPrimary
+                            )
+                        }
+                        Switch(
+                            checked = palette.isDark,
+                            onCheckedChange = { onToggleTheme() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = palette.onAccent,
+                                checkedTrackColor = palette.accent
+                            )
+                        )
+                    }
+                }
+
+                ProdDrawerItem(
+                    icon = GloryIcons.Globe,
+                    iconTint = palette.accent,
+                    title = if (isPersian) "زبان برنامه" else "Language",
+                    badgeText = if (isPersian) "EN" else "فارسی",
+                    badgeColor = palette.accent,
+                    badgeBg = palette.accentContainer,
+                    onClick = onToggleLanguage
+                )
+
+                Text(
+                    text = if (isPersian) "بروزرسانی و درباره برنامه" else "Updates & About",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = palette.accent,
+                    modifier = Modifier.padding(start = 6.dp, top = 6.dp)
+                )
+
+                ProdDrawerItem(
+                    icon = GloryIcons.Download,
+                    iconTint = palette.emerald,
+                    title = if (isCheckingUpdates) {
+                        if (isPersian) "در حال بررسی بروزرسانی..." else "Checking updates..."
+                    } else {
+                        if (isPersian) "بررسی بروزرسانی جدید" else "Check for Updates"
+                    },
+                    onClick = onCheckUpdates
+                )
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.elevated,
+                    border = BorderStroke(1.dp, palette.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isPersian) "نسخه برنامه" else "App Version",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textMuted
+                        )
+                        Text(
+                            text = "\u2066v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069",
+                            fontFamily = GloryMonoFont,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary
+                        )
+                    }
                 }
             }
         }

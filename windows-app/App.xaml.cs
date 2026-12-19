@@ -27,7 +27,19 @@ public partial class App : System.Windows.Application
 
         DispatcherUnhandledException += (_, args) =>
         {
+            LogCrash("Dispatcher", args.Exception);
             args.Handled = true;
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            LogCrash("AppDomain", args.ExceptionObject as Exception);
+        };
+
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogCrash("TaskScheduler", args.Exception);
+            args.SetObserved();
         };
 
         var startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
@@ -37,6 +49,23 @@ public partial class App : System.Windows.Application
         {
             mainWindow.Show();
         }
+    }
+
+    private static void LogCrash(string source, Exception? ex)
+    {
+        if (ex == null) return;
+        try
+        {
+            var isPortable = System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "portable.flag"));
+            var dir = isPortable
+                ? System.IO.Path.Combine(AppContext.BaseDirectory, "data")
+                : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GloryVPN");
+            System.IO.Directory.CreateDirectory(dir);
+            var logPath = System.IO.Path.Combine(dir, "crash.log");
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}] {ex}{Environment.NewLine}{Environment.NewLine}";
+            System.IO.File.AppendAllText(logPath, line);
+        }
+        catch { }
     }
 
     protected override void OnExit(ExitEventArgs e)

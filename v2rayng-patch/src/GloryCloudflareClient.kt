@@ -724,10 +724,13 @@ object GloryCloudflareClient {
             conn = (URL(presenceUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = if (action == "offline") 4500 else 10000
-                readTimeout = if (action == "offline") 4500 else 10000
+                connectTimeout = if (action == "offline") 3500 else 10000
+                readTimeout = if (action == "offline") 3500 else 10000
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
+                if (action == "offline") {
+                    setRequestProperty("Connection", "close")
+                }
                 setRequestProperty("User-Agent", "GloryVPN-Android/$appVersion")
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->

@@ -87,7 +87,7 @@ fun gloryTypography(isPersian: Boolean): Typography {
             lineHeight = 16.sp
         ),
         labelSmall = TextStyle(
-            fontFamily = JetBrainsMonoFontFamily,
+            fontFamily = bodyFont,
             fontWeight = FontWeight.Medium,
             fontSize = 11.sp,
             lineHeight = 14.sp
