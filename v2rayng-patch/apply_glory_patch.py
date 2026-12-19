@@ -78,6 +78,10 @@ def patch_manifest(manifest_path: Path) -> None:
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/glory_update_paths" />
         </provider>
+        <service
+            android:name="com.v2ray.ang.glory.GloryPresenceService"
+            android:exported="false"
+            android:stopWithTask="false" />
         <!-- GLORY_VPN_ACTIVITIES_END -->
     """
 

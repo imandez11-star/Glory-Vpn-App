@@ -228,6 +228,7 @@ class GloryDashboardActivity : ComponentActivity() {
                         GloryTrafficTracker.onSessionStopped()
                         syncPendingTrafficToPanel(force = true)
                         if (wasConnected) {
+                            GloryPresenceService.setVpnConnected(this@GloryDashboardActivity, false)
                             reportPresenceAsync(
                                 action = if (isActivityForeground) "online" else "offline",
                                 vpnConnected = false,
@@ -249,6 +250,7 @@ class GloryDashboardActivity : ComponentActivity() {
                     realTunnelDelayText = null
                     coreErrorBanner = null
                     GloryTrafficTracker.onSessionStarted(Process.myUid())
+                    GloryPresenceService.setVpnConnected(this@GloryDashboardActivity, true)
                     reportPresenceAsync(action = "online", vpnConnected = true, force = true)
                     mainHandler.postDelayed({
                         if (isConnected) GlorySubscriptionBridge.requestRealDelayTest(this@GloryDashboardActivity)
@@ -280,6 +282,7 @@ class GloryDashboardActivity : ComponentActivity() {
                         mainHandler.removeCallbacks(connectTimeoutWatchdog)
                         isConnecting = false
                         GloryTrafficTracker.onSessionStopped()
+                        GloryPresenceService.setVpnConnected(this@GloryDashboardActivity, false)
                         syncPendingTrafficToPanel(force = true)
                         reportPresenceAsync(
                             action = if (isActivityForeground) "online" else "offline",
@@ -605,6 +608,7 @@ class GloryDashboardActivity : ComponentActivity() {
                             Button(
                                 onClick = {
                                     showLogoutDialog = false
+                                    GloryPresenceService.clearAndStop(this)
                                     sendOfflinePresenceDetached()
                                     GlorySubscriptionBridge.clearAllGloryData(this)
                                     returnToLogin(null)
@@ -690,6 +694,18 @@ class GloryDashboardActivity : ComponentActivity() {
         isActivityForeground = true
         offlineSentSinceResume = false
         GlorySubscriptionBridge.registerUiClient(this)
+        val activeSub = subInfo
+        if (activeSub != null) {
+            GloryPresenceService.markOnline(
+                context = this,
+                origin = activeSub.panelOrigin,
+                token = activeSub.token,
+                deviceId = GlorySessionPrefs.getOrCreateDeviceId(this),
+                deviceName = resolveDeviceName(),
+                appVersion = BuildConfig.VERSION_NAME,
+                vpnConnected = isConnected
+            )
+        }
         reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
     }
 
@@ -1237,6 +1253,19 @@ class GloryDashboardActivity : ComponentActivity() {
                 return@runBg
             }
             lastPresenceHeartbeatMs = System.currentTimeMillis()
+            if (action == "offline") {
+                GloryPresenceService.markOfflineConfirmed(this)
+            } else if (res.allowed) {
+                GloryPresenceService.markOnline(
+                    context = this,
+                    origin = activeSub.panelOrigin,
+                    token = activeSub.token,
+                    deviceId = devId,
+                    deviceName = devName,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    vpnConnected = vpnConnected
+                )
+            }
             runUi {
                 presenceStatus = res
                 if (action != "offline" && !res.allowed) {
@@ -1245,6 +1274,7 @@ class GloryDashboardActivity : ComponentActivity() {
                         GlorySubscriptionBridge.stopV2Ray(this)
                         isConnected = false
                         isConnecting = false
+                        GloryPresenceService.setVpnConnected(this, false)
                     }
                     GloryDiagnosticsLog.log("LIMIT", res.reason ?: "Device limit exceeded", GloryLogLevel.ERROR)
                 } else if (res.allowed) {
@@ -1264,12 +1294,13 @@ class GloryDashboardActivity : ComponentActivity() {
     /** Fires offline notification on a detached short-lived daemon thread so app exit/background completes immediately. */
     private fun sendOfflinePresenceDetached() {
         val activeSub = subInfo ?: return
-        val devId = GlorySessionPrefs.getOrCreateDeviceId(this)
+        val appCtx = applicationContext
+        val devId = GlorySessionPrefs.getOrCreateDeviceId(appCtx)
         val devName = resolveDeviceName()
         val appVer = BuildConfig.VERSION_NAME
         Thread {
             try {
-                GloryCloudflareClient.reportPresence(
+                val res = GloryCloudflareClient.reportPresence(
                     panelOrigin = activeSub.panelOrigin,
                     token = activeSub.token,
                     action = "offline",
@@ -1278,6 +1309,9 @@ class GloryDashboardActivity : ComponentActivity() {
                     appVersion = appVer,
                     vpnConnected = false
                 )
+                if (res != null) {
+                    GloryPresenceService.markOfflineConfirmed(appCtx)
+                }
             } catch (_: Throwable) {
             }
         }.apply {
@@ -1307,11 +1341,12 @@ class GloryDashboardActivity : ComponentActivity() {
                 if (manual) {
                     isCheckingUpdates = false
                     if (!foundUpdate) {
-                        Toast.makeText(
-                            this,
-                            if (isPersian) "شما از آخرین نسخه Glory VPN استفاده می‌کنید." else "You are on the latest version.",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        val toastMsg = when {
+                            meta.endpointNotEnabled -> if (isPersian) "بخش بررسی آپدیت هنوز در پنل فعال نیست." else "Update endpoint is not enabled on panel."
+                            !meta.errorDetail.isNullOrBlank() -> if (isPersian) "خطا در بررسی آپدیت: ${meta.errorDetail}" else "Update check failed: ${meta.errorDetail}"
+                            else -> if (isPersian) "شما از آخرین نسخه Glory VPN استفاده می‌کنید." else "You are on the latest version."
+                        }
+                        Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show()
                     }
                 }
             }

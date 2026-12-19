@@ -29,6 +29,7 @@ public sealed class SingBoxCoreManager : IDisposable
     private string _clashSecret = string.Empty;
     private long _lastObservedProxyUpload = -1;
     private long _lastObservedProxyDownload = -1;
+    private volatile string? _lastCoreError;
 
     public event Action<string, LogLevel>? LogReceived;
     public event Action<string?>? CoreExited;
@@ -104,6 +105,7 @@ public sealed class SingBoxCoreManager : IDisposable
             _clashSecret = Guid.NewGuid().ToString("N");
             _lastObservedProxyUpload = -1;
             _lastObservedProxyDownload = -1;
+            _lastCoreError = null;
             _intentionalStop = false;
 
             var configJson = SingBoxConfigBuilder.BuildJson(
@@ -153,9 +155,15 @@ public sealed class SingBoxCoreManager : IDisposable
                 if (!string.IsNullOrWhiteSpace(e.Data))
                 {
                     var line = e.Data.Trim();
-                    var lvl = line.Contains("ERROR", StringComparison.OrdinalIgnoreCase) || line.Contains("FATAL", StringComparison.OrdinalIgnoreCase)
+                    var isErr = line.Contains("ERROR", StringComparison.OrdinalIgnoreCase) || line.Contains("FATAL", StringComparison.OrdinalIgnoreCase);
+                    var isWarn = line.Contains("WARN", StringComparison.OrdinalIgnoreCase);
+                    if (isErr || (isWarn && _lastCoreError == null))
+                    {
+                        _lastCoreError = line.Length > 200 ? line[^200..] : line;
+                    }
+                    var lvl = isErr
                         ? LogLevel.Error
-                        : line.Contains("WARN", StringComparison.OrdinalIgnoreCase)
+                        : isWarn
                             ? LogLevel.Warn
                             : LogLevel.Info;
                     LogReceived?.Invoke(line, lvl);
@@ -261,12 +269,17 @@ public sealed class SingBoxCoreManager : IDisposable
 
     /// <summary>
     /// Measures real end-to-end HTTP delay through the active proxy outbound (`127.0.0.1:10808`).
-    /// Returns latency in milliseconds, or -1 if the remote server is not passing traffic.
+    /// Tries both HTTP and SOCKS5 on the mixed inbound and returns the exact failure reason if unreachable.
     /// </summary>
-    public async Task<int> TestRealTunnelDelayAsync(CancellationToken ct = default)
+    public async Task<(int DelayMs, string? Error)> TestRealTunnelDelayAsync(CancellationToken ct = default)
     {
-        if (!IsRunning) return -1;
+        if (!IsRunning) return (-1, "Core is not running");
 
+        var proxyUrls = new[]
+        {
+            $"http://127.0.0.1:{_mixedPort}",
+            $"socks5://127.0.0.1:{_mixedPort}"
+        };
         var testUrls = new[]
         {
             "https://www.gstatic.com/generate_204",
@@ -277,38 +290,42 @@ public sealed class SingBoxCoreManager : IDisposable
         string? lastError = null;
         try
         {
-            using var handler = new HttpClientHandler
-            {
-                Proxy = new WebProxy($"http://127.0.0.1:{_mixedPort}"),
-                UseProxy = true,
-                AllowAutoRedirect = false
-            };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
-
             for (var attempt = 0; attempt < 2; attempt++)
             {
-                if (!IsRunning || ct.IsCancellationRequested) return -1;
-                foreach (var url in testUrls)
+                if (!IsRunning || ct.IsCancellationRequested) return (-1, "Cancelled");
+                foreach (var proxyUrl in proxyUrls)
                 {
-                    try
+                    using var handler = new HttpClientHandler
                     {
-                        var sw = Stopwatch.StartNew();
-                        using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
-                        sw.Stop();
-                        var code = (int)resp.StatusCode;
-                        if (code is >= 200 and < 400)
+                        Proxy = new WebProxy(proxyUrl),
+                        UseProxy = true,
+                        AllowAutoRedirect = false
+                    };
+                    using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+
+                    foreach (var url in testUrls)
+                    {
+                        try
                         {
-                            return (int)Math.Max(1, sw.ElapsedMilliseconds);
+                            var sw = Stopwatch.StartNew();
+                            using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
+                            sw.Stop();
+                            var code = (int)resp.StatusCode;
+                            if (code is >= 200 and < 400)
+                            {
+                                return ((int)Math.Max(1, sw.ElapsedMilliseconds), null);
+                            }
+                            lastError = $"HTTP {code} from {url}";
                         }
-                        lastError = $"HTTP {code} from {url}";
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        return -1;
-                    }
-                    catch (Exception ex)
-                    {
-                        lastError = $"{url}: {ex.Message}";
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            return (-1, "Cancelled");
+                        }
+                        catch (Exception ex)
+                        {
+                            var detail = ex.InnerException?.Message ?? ex.Message;
+                            lastError = $"{detail}";
+                        }
                     }
                 }
                 if (attempt == 0)
@@ -322,11 +339,15 @@ public sealed class SingBoxCoreManager : IDisposable
             lastError = ex.Message;
         }
 
-        if (!string.IsNullOrWhiteSpace(lastError))
+        var coreErr = _lastCoreError;
+        var combined = !string.IsNullOrWhiteSpace(coreErr)
+            ? coreErr
+            : lastError;
+        if (!string.IsNullOrWhiteSpace(combined))
         {
-            LogReceived?.Invoke($"Tunnel probe failed: {lastError}", LogLevel.Warn);
+            LogReceived?.Invoke($"Tunnel probe failed: {combined}", LogLevel.Warn);
         }
-        return -1;
+        return (-1, combined);
     }
 
     public async Task<LiveTrafficSample> SampleTrafficAsync()

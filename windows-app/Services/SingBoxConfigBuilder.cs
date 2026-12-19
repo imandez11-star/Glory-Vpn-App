@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using GloryVpn.Windows.Models;
@@ -326,7 +327,7 @@ public static class SingBoxConfigBuilder
                 ["type"] = "tun",
                 ["tag"] = "tun-in",
                 ["interface_name"] = "GloryTUN",
-                ["address"] = new[] { "172.19.0.1/30" },
+                ["address"] = new[] { "198.18.0.1/30" },
                 ["mtu"] = 1400,
                 ["auto_route"] = true,
                 ["strict_route"] = false,
@@ -386,7 +387,11 @@ public static class SingBoxConfigBuilder
             }
         };
 
-        return JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+        return JsonSerializer.Serialize(config, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
     }
 
     private static List<string> ExpandProcessList(
@@ -422,18 +427,31 @@ public static class SingBoxConfigBuilder
     {
         var uriStr = node.RawUri.Trim();
         var lower = uriStr.ToLowerInvariant();
-        if (lower.StartsWith("vless://")) return BuildVlessOutbound(uriStr);
-        if (lower.StartsWith("trojan://")) return BuildTrojanOutbound(uriStr);
-        if (lower.StartsWith("vmess://")) return BuildVmessOutbound(uriStr);
-        if (lower.StartsWith("ss://")) return BuildShadowsocksOutbound(uriStr);
-        if (lower.StartsWith("hy2://") || lower.StartsWith("hysteria2://")) return BuildHysteria2Outbound(uriStr);
-        if (lower.StartsWith("tuic://")) return BuildTuicOutbound(uriStr);
-        throw new NotSupportedException($"Unsupported protocol: {node.Protocol}");
+        Dictionary<string, object> ob;
+        if (lower.StartsWith("vless://")) ob = BuildVlessOutbound(uriStr);
+        else if (lower.StartsWith("trojan://")) ob = BuildTrojanOutbound(uriStr);
+        else if (lower.StartsWith("vmess://")) ob = BuildVmessOutbound(uriStr);
+        else if (lower.StartsWith("ss://")) ob = BuildShadowsocksOutbound(uriStr);
+        else if (lower.StartsWith("hy2://") || lower.StartsWith("hysteria2://")) ob = BuildHysteria2Outbound(uriStr);
+        else if (lower.StartsWith("tuic://")) ob = BuildTuicOutbound(uriStr);
+        else throw new NotSupportedException($"Unsupported protocol: {node.Protocol}");
+
+        if (!ob.ContainsKey("domain_strategy"))
+        {
+            ob["domain_strategy"] = "prefer_ipv4";
+        }
+        return ob;
+    }
+
+    private static string StripFragment(string uriStr)
+    {
+        var idx = uriStr.IndexOf('#');
+        return idx >= 0 ? uriStr[..idx] : uriStr;
     }
 
     private static Dictionary<string, object> BuildVlessOutbound(string uriStr)
     {
-        var uri = new Uri(uriStr);
+        var uri = new Uri(StripFragment(uriStr));
         var qs = ProxyLinkParser.ParseQuery(uri.Query);
         var uuid = Uri.UnescapeDataString(uri.UserInfo);
         var host = uri.Host.Trim('[', ']');
@@ -450,7 +468,7 @@ public static class SingBoxConfigBuilder
         };
 
         var flow = qs.GetValueOrDefault("flow", string.Empty).Trim();
-        if (!string.IsNullOrWhiteSpace(flow))
+        if (!string.IsNullOrWhiteSpace(flow) && transportType is "tcp" or "" or "raw")
         {
             ob["flow"] = flow;
             ob["packet_encoding"] = qs.GetValueOrDefault("packetEncoding", "xudp");
@@ -461,13 +479,13 @@ public static class SingBoxConfigBuilder
         }
 
         ApplyTlsOrReality(ob, host, qs, defaultSecurity: "none", transportType: transportType);
-        ApplyTransport(ob, qs);
+        ApplyTransport(ob, qs, host);
         return ob;
     }
 
     private static Dictionary<string, object> BuildTrojanOutbound(string uriStr)
     {
-        var uri = new Uri(uriStr);
+        var uri = new Uri(StripFragment(uriStr));
         var qs = ProxyLinkParser.ParseQuery(uri.Query);
         var password = Uri.UnescapeDataString(uri.UserInfo);
         var host = uri.Host.Trim('[', ']');
@@ -484,7 +502,7 @@ public static class SingBoxConfigBuilder
         };
 
         ApplyTlsOrReality(ob, host, qs, defaultSecurity: "tls", transportType: transportType);
-        ApplyTransport(ob, qs);
+        ApplyTransport(ob, qs, host);
         return ob;
     }
 
@@ -558,7 +576,7 @@ public static class SingBoxConfigBuilder
             ["path"] = GetS("path", "/"),
             ["serviceName"] = GetS("path", string.Empty)
         };
-        ApplyTransport(ob, qs);
+        ApplyTransport(ob, qs, host);
         return ob;
     }
 
@@ -701,8 +719,8 @@ public static class SingBoxConfigBuilder
             ["server_name"] = sni
         };
 
-        var insecure = qs.GetValueOrDefault("allowInsecure", qs.GetValueOrDefault("insecure", "0"));
-        if (insecure is "1" or "true")
+        var insecureRaw = qs.GetValueOrDefault("allowInsecure", qs.GetValueOrDefault("insecure", "0")).Trim();
+        if (insecureRaw == "1" || string.Equals(insecureRaw, "true", StringComparison.OrdinalIgnoreCase))
         {
             tls["insecure"] = true;
         }
@@ -721,13 +739,14 @@ public static class SingBoxConfigBuilder
             }
         }
 
-        var fp = qs.GetValueOrDefault("fp", string.Empty);
-        if (!string.IsNullOrWhiteSpace(fp) || security == "reality")
+        var fp = qs.GetValueOrDefault("fp", string.Empty).Trim();
+        if (!string.Equals(fp, "none", StringComparison.OrdinalIgnoreCase))
         {
+            var effectiveFp = string.IsNullOrWhiteSpace(fp) ? "chrome" : fp;
             tls["utls"] = new Dictionary<string, object>
             {
                 ["enabled"] = true,
-                ["fingerprint"] = string.IsNullOrWhiteSpace(fp) ? "chrome" : fp
+                ["fingerprint"] = effectiveFp
             };
         }
 
@@ -749,10 +768,22 @@ public static class SingBoxConfigBuilder
         ob["tls"] = tls;
     }
 
-    private static void ApplyTransport(Dictionary<string, object> ob, Dictionary<string, string> qs)
+    private static void ApplyTransport(Dictionary<string, object> ob, Dictionary<string, string> qs, string serverHost = "")
     {
         var type = qs.GetValueOrDefault("type", "tcp").ToLowerInvariant();
-        var host = qs.GetValueOrDefault("host", string.Empty);
+        var host = qs.GetValueOrDefault("host", string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            var sniCandidate = qs.GetValueOrDefault("sni", string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(sniCandidate) && !System.Net.IPAddress.TryParse(sniCandidate, out _))
+            {
+                host = sniCandidate;
+            }
+            else if (!string.IsNullOrWhiteSpace(serverHost) && !System.Net.IPAddress.TryParse(serverHost, out _))
+            {
+                host = serverHost;
+            }
+        }
         var path = qs.GetValueOrDefault("path", "/");
         if (string.IsNullOrWhiteSpace(path)) path = "/";
 

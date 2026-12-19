@@ -106,10 +106,8 @@ object GloryServerExtras {
         localVersion: String,
         localVersionCode: Int
     ): Boolean {
-        if (remoteVersionCode > 0 && localVersionCode > 0) {
-            if (remoteVersionCode != localVersionCode) {
-                return remoteVersionCode > localVersionCode
-            }
+        if (remoteVersionCode > 0 && localVersionCode > 0 && remoteVersionCode > localVersionCode) {
+            return true
         }
         val rParts = parseVersionParts(remoteVersion)
         val lParts = parseVersionParts(localVersion)
@@ -132,35 +130,57 @@ object GloryServerExtras {
 
     fun parseAppUpdate(root: JSONObject?): AppUpdateInfo? {
         if (root == null) return null
-        val obj = root.optJSONObject("androidUpdate")
-            ?: root.optJSONObject("update")
-            ?: return null
-        val version = obj.optString("version", "").trim()
-        val versionCode = obj.optInt("versionCode", 0)
-        val url = obj.optString("downloadUrl", obj.optString("url", "")).trim()
-        if (!isSafeHttpsPublicUrl(url)) return null
-        if (version.isBlank() && versionCode <= 0) return null
-        return AppUpdateInfo(
-            version = version.ifBlank { versionCode.toString() },
-            versionCode = versionCode,
-            downloadUrl = url,
-            changelog = obj.optString("changelog", obj.optString("notes", "")).trim(),
-            force = obj.optBoolean("force", false)
+        val dataObj = root.optJSONObject("data")
+        val candidates = listOfNotNull(
+            root.optJSONObject("androidUpdate"),
+            root.optJSONObject("update"),
+            root.optJSONObject("appUpdate"),
+            root.optJSONObject("latestUpdate"),
+            root.optJSONObject("release"),
+            dataObj?.optJSONObject("androidUpdate"),
+            dataObj?.optJSONObject("update"),
+            dataObj?.optJSONObject("appUpdate"),
+            dataObj?.optJSONObject("latestUpdate"),
+            dataObj?.optJSONObject("release"),
+            dataObj,
+            root
         )
+        for (obj in candidates) {
+            val version = obj.optString("version", obj.optString("latestVersion", "")).trim()
+            val versionCode = obj.optInt("versionCode", obj.optInt("version_code", 0))
+            val url = obj.optString(
+                "downloadUrl",
+                obj.optString("download_url", obj.optString("apkUrl", if (obj !== root && obj !== dataObj) obj.optString("url", "") else ""))
+            ).trim()
+            if (!isSafeHttpsPublicUrl(url)) continue
+            if (version.isBlank() && versionCode <= 0) continue
+            return AppUpdateInfo(
+                version = version.ifBlank { versionCode.toString() },
+                versionCode = versionCode,
+                downloadUrl = url,
+                changelog = obj.optString("changelog", obj.optString("notes", obj.optString("message", ""))).trim(),
+                force = obj.optBoolean("force", obj.optBoolean("mandatory", obj.optBoolean("required", false)))
+            )
+        }
+        return null
     }
 
     fun parseAnnouncement(root: JSONObject?): ServerAnnouncementInfo? {
         if (root == null) return null
+        val dataObj = root.optJSONObject("data")
         val obj = root.optJSONObject("announcement")
             ?: root.optJSONObject("message")
+            ?: dataObj?.optJSONObject("announcement")
+            ?: dataObj?.optJSONObject("message")
             ?: return null
-        val id = obj.optString("id", "").trim()
         val title = obj.optString("title", "").trim()
-        val body = obj.optString("body", obj.optString("text", "")).trim()
-        if (id.isBlank() || (title.isBlank() && body.isBlank())) return null
-        val rawActionUrl = obj.optString("actionUrl", "").trim().takeIf { it.isNotBlank() }
+        val body = obj.optString("body", obj.optString("text", obj.optString("message", ""))).trim()
+        if (title.isBlank() && body.isBlank()) return null
+        val rawId = obj.optString("id", "").trim()
+        val id = rawId.ifBlank { "msg_${(title + "|" + body).hashCode().toUInt().toString(16)}" }
+        val rawActionUrl = obj.optString("actionUrl", obj.optString("action_url", "")).trim().takeIf { it.isNotBlank() }
         val safeActionUrl = rawActionUrl?.takeIf { isSafeHttpsPublicUrl(it) }
-        val actionLabel = obj.optString("actionLabel", "").trim().takeIf { it.isNotBlank() && safeActionUrl != null }
+        val actionLabel = obj.optString("actionLabel", obj.optString("action_label", "")).trim().takeIf { it.isNotBlank() && safeActionUrl != null }
         return ServerAnnouncementInfo(
             id = id,
             title = title.ifBlank { "Glory VPN" },

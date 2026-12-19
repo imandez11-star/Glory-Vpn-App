@@ -606,8 +606,8 @@ object GloryCloudflareClient {
         localVersion: String,
         localVersionCode: Int
     ): Boolean {
-        if (remoteVersionCode > 0 && localVersionCode > 0) {
-            if (remoteVersionCode != localVersionCode) return remoteVersionCode > localVersionCode
+        if (remoteVersionCode > 0 && localVersionCode > 0 && remoteVersionCode > localVersionCode) {
+            return true
         }
         val r = parseVersionParts(remoteVersion)
         val l = parseVersionParts(localVersion)
@@ -628,35 +628,57 @@ object GloryCloudflareClient {
 
     fun parseAppUpdate(root: JSONObject?): GloryAppUpdate? {
         if (root == null) return null
-        val obj = root.optJSONObject("androidUpdate")
-            ?: root.optJSONObject("update")
-            ?: return null
-        val version = obj.optString("version", "").trim()
-        val versionCode = obj.optInt("versionCode", 0)
-        val url = obj.optString("downloadUrl", obj.optString("url", "")).trim()
-        if (!isSafeHttpsPublicUrl(url)) return null
-        if (version.isBlank() && versionCode <= 0) return null
-        return GloryAppUpdate(
-            version = version.ifBlank { versionCode.toString() },
-            versionCode = versionCode,
-            downloadUrl = url,
-            changelog = obj.optString("changelog", obj.optString("notes", "")).trim(),
-            force = obj.optBoolean("force", false)
+        val dataObj = root.optJSONObject("data")
+        val candidates = listOfNotNull(
+            root.optJSONObject("androidUpdate"),
+            root.optJSONObject("update"),
+            root.optJSONObject("appUpdate"),
+            root.optJSONObject("latestUpdate"),
+            root.optJSONObject("release"),
+            dataObj?.optJSONObject("androidUpdate"),
+            dataObj?.optJSONObject("update"),
+            dataObj?.optJSONObject("appUpdate"),
+            dataObj?.optJSONObject("latestUpdate"),
+            dataObj?.optJSONObject("release"),
+            dataObj,
+            root
         )
+        for (obj in candidates) {
+            val version = obj.optString("version", obj.optString("latestVersion", "")).trim()
+            val versionCode = obj.optInt("versionCode", obj.optInt("version_code", 0))
+            val url = obj.optString(
+                "downloadUrl",
+                obj.optString("download_url", obj.optString("apkUrl", if (obj !== root && obj !== dataObj) obj.optString("url", "") else ""))
+            ).trim()
+            if (!isSafeHttpsPublicUrl(url)) continue
+            if (version.isBlank() && versionCode <= 0) continue
+            return GloryAppUpdate(
+                version = version.ifBlank { versionCode.toString() },
+                versionCode = versionCode,
+                downloadUrl = url,
+                changelog = obj.optString("changelog", obj.optString("notes", obj.optString("message", ""))).trim(),
+                force = obj.optBoolean("force", obj.optBoolean("mandatory", obj.optBoolean("required", false)))
+            )
+        }
+        return null
     }
 
     fun parseAnnouncement(root: JSONObject?): GloryAnnouncement? {
         if (root == null) return null
+        val dataObj = root.optJSONObject("data")
         val obj = root.optJSONObject("announcement")
             ?: root.optJSONObject("message")
+            ?: dataObj?.optJSONObject("announcement")
+            ?: dataObj?.optJSONObject("message")
             ?: return null
-        val id = obj.optString("id", "").trim()
         val title = obj.optString("title", "").trim()
-        val body = obj.optString("body", obj.optString("text", "")).trim()
-        if (id.isBlank() || (title.isBlank() && body.isBlank())) return null
-        val rawUrl = obj.optString("actionUrl", "").trim().takeIf { it.isNotBlank() }
+        val body = obj.optString("body", obj.optString("text", obj.optString("message", ""))).trim()
+        if (title.isBlank() && body.isBlank()) return null
+        val rawId = obj.optString("id", "").trim()
+        val id = rawId.ifBlank { "msg_${(title + "|" + body).hashCode().toUInt().toString(16)}" }
+        val rawUrl = obj.optString("actionUrl", obj.optString("action_url", "")).trim().takeIf { it.isNotBlank() }
         val safeUrl = rawUrl?.takeIf { isSafeHttpsPublicUrl(it) }
-        val label = obj.optString("actionLabel", "").trim().takeIf { it.isNotBlank() && safeUrl != null }
+        val label = obj.optString("actionLabel", obj.optString("action_label", "")).trim().takeIf { it.isNotBlank() && safeUrl != null }
         return GloryAnnouncement(
             id = id,
             title = title.ifBlank { "Glory VPN" },
@@ -890,6 +912,30 @@ object GloryCloudflareClient {
         isPersian: Boolean
     ) {
         if (apkFile != null && apkFile.exists() && apkFile.length() > 10_000L) {
+            val isValidZip = try {
+                apkFile.inputStream().use { ins ->
+                    val hdr = ByteArray(2)
+                    ins.read(hdr) == 2 && hdr[0] == 0x50.toByte() && hdr[1] == 0x4B.toByte()
+                }
+            } catch (_: Throwable) {
+                false
+            }
+            if (!isValidZip) {
+                Toast.makeText(
+                    activity,
+                    if (isPersian) "لینک ارسال‌شده فایل مستقیم APK نیست؛ در حال باز کردن در مرورگر..."
+                    else "Download link is not a direct APK file; opening in browser...",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (isSafeHttpsPublicUrl(downloadUrl)) {
+                    try {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                    } catch (_: Throwable) {
+                    }
+                }
+                return
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
                 Toast.makeText(
                     activity,
@@ -921,8 +967,14 @@ object GloryCloudflareClient {
                 }
                 activity.startActivity(installIntent)
                 return
-            } catch (_: Throwable) {
-                // Fall back to opening the safe HTTPS download URL in browser
+            } catch (e: Throwable) {
+                GloryDiagnosticsLog.log("UPDATE", "Package installer intent failed: ${e.message}", GloryLogLevel.ERROR)
+                Toast.makeText(
+                    activity,
+                    if (isPersian) "خطا در باز کردن نصب‌کننده: ${e.localizedMessage ?: "نامشخص"}"
+                    else "Installer error: ${e.localizedMessage ?: "unknown"}",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
 

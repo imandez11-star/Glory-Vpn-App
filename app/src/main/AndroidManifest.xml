@@ -53,6 +53,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn_tunnel" />
         </service>
+
+        <service
+            android:name=".vpn.GloryPresenceService"
+            android:exported="false"
+            android:stopWithTask="false" />
     </application>
 
 </manifest>

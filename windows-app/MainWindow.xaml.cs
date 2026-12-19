@@ -890,7 +890,7 @@ public partial class MainWindow : Window
     {
         await Task.Delay(1200);
         if (!_isConnected) return;
-        var delay = await _core.TestRealTunnelDelayAsync();
+        var (delay, probeErr) = await _core.TestRealTunnelDelayAsync();
         if (!_isConnected) return;
 
         if (delay > 0)
@@ -900,10 +900,11 @@ public partial class MainWindow : Window
         }
         else
         {
-            AppendLog("TEST", $"Tunnel started but no internet response from {node.Remark} — try another server.", LogLevel.Warn);
+            var reasonSuffix = string.IsNullOrWhiteSpace(probeErr) ? string.Empty : $" ({probeErr})";
+            AppendLog("TEST", $"Tunnel started but no internet response from {node.Remark}{reasonSuffix}", LogLevel.Warn);
             ShowBanner(_state.IsPersian
-                ? $"اتصال به «{node.Remark}» برقرار شد ولی پاسخی از اینترنت نیامد؛ بخش لاگ را بررسی یا سرور دیگری را امتحان کنید."
-                : $"Connected to {node.Remark}, but remote server did not respond. Check Logs or try another server.", isError: true);
+                ? $"اتصال به «{node.Remark}» برقرار شد ولی پاسخی از اینترنت نیامد{reasonSuffix}. بخش لاگ را بررسی کنید."
+                : $"Connected to {node.Remark}, but remote server did not respond{reasonSuffix}.", isError: true);
         }
     }
 

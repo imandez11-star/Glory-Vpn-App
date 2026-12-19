@@ -26,6 +26,7 @@ import com.example.model.SplitTunnelMode
 import com.example.model.SubscriptionInfo
 import com.example.model.SubscriptionLinkParts
 import com.example.ui.strings.stringsFor
+import com.example.vpn.GloryPresenceService
 import com.example.vpn.GloryVpnService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -232,9 +233,11 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     startTimer(tunnel.startedAtMs)
+                    GloryPresenceService.setVpnConnected(getApplication(), true)
                     reportPresenceAsync(action = "online", vpnConnected = true)
                 } else {
                     stopTimer()
+                    GloryPresenceService.setVpnConnected(getApplication(), false)
                     val err = tunnel.lastError
                     if (!err.isNullOrBlank()) {
                         appendLog("VPN", "Tunnel failed: $err", LogLevel.ERROR)
@@ -918,6 +921,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         val currentSub = _uiState.value.subscription
+        GloryPresenceService.clearAndStop(getApplication())
         if (currentSub != null) {
             sendOfflinePresenceDetached(currentSub)
         }
@@ -1163,10 +1167,22 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         isAppInForeground = true
         offlineSentSinceForeground = false
-        if (_uiState.value.authState is AuthState.Authenticated) {
+        val sub = _uiState.value.subscription
+        if (_uiState.value.authState is AuthState.Authenticated && sub != null) {
+            val vpnOn = _uiState.value.connectionState is ConnectionState.Connected ||
+                GloryVpnService.activeTunnel.value.isRunning
+            GloryPresenceService.markOnline(
+                context = getApplication(),
+                origin = sub.panelOrigin,
+                token = sub.token,
+                deviceId = stableDeviceId,
+                deviceName = deviceDisplayName,
+                appVersion = localVersionName,
+                vpnConnected = vpnOn
+            )
             reportPresenceAsync(
                 action = "online",
-                vpnConnected = _uiState.value.connectionState is ConnectionState.Connected,
+                vpnConnected = vpnOn,
                 force = true
             )
         }
@@ -1177,6 +1193,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         isAppInForeground = false
         val isVpnActive = _uiState.value.connectionState is ConnectionState.Connected ||
             GloryVpnService.activeTunnel.value.isRunning
+        GloryPresenceService.setVpnConnected(getApplication(), isVpnActive)
         if (_uiState.value.authState is AuthState.Authenticated && !isVpnActive) {
             val sub = _uiState.value.subscription ?: return
             if (!offlineSentSinceForeground) {
@@ -1187,6 +1204,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun sendOfflinePresenceDetached(sub: SubscriptionInfo) {
+        val appCtx = getApplication<Application>().applicationContext
         val origin = sub.panelOrigin
         val token = sub.token
         val devId = stableDeviceId
@@ -1200,6 +1218,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 deviceName = devName,
                 appVersion = ver
             )
+            GloryPresenceService.markOfflineConfirmed(appCtx)
         }.apply {
             name = "glory-offline-presence"
             isDaemon = true
@@ -1256,6 +1275,19 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                 presenceEndpointBackoffUntilMs = System.currentTimeMillis() + 15 * 60_000L
                 return@launch
             }
+            if (action == "offline") {
+                GloryPresenceService.markOfflineConfirmed(getApplication())
+            } else if (res.allowed) {
+                GloryPresenceService.markOnline(
+                    context = getApplication(),
+                    origin = sub.panelOrigin,
+                    token = sub.token,
+                    deviceId = stableDeviceId,
+                    deviceName = deviceDisplayName,
+                    appVersion = localVersionName,
+                    vpnConnected = vpnConnected
+                )
+            }
             lastPresenceHeartbeatMs = System.currentTimeMillis()
             _uiState.update {
                 it.copy(
@@ -1306,11 +1338,18 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
             val hasNewUpdate = applyServerMeta(meta.update, meta.announcement)
             if (manual) {
                 val strings = stringsFor(_uiState.value.language)
+                val isFa = _uiState.value.language == AppLanguage.FA
+                val (msg, isErr) = when {
+                    hasNewUpdate -> null to false
+                    meta.endpointNotEnabled -> (if (isFa) "بخش بررسی آپدیت هنوز در پنل فعال نیست." else "Update endpoint is not enabled on panel.") to true
+                    !meta.errorMessage.isNullOrBlank() -> (if (isFa) "خطا در بررسی آپدیت: ${meta.errorMessage}" else "Update check failed: ${meta.errorMessage}") to true
+                    else -> strings.appUpToDateToast to false
+                }
                 _uiState.update {
                     it.copy(
                         isCheckingUpdates = false,
-                        bannerMessage = if (!hasNewUpdate) strings.appUpToDateToast else it.bannerMessage,
-                        isBannerError = false
+                        bannerMessage = msg ?: it.bannerMessage,
+                        isBannerError = if (msg != null) isErr else it.isBannerError
                     )
                 }
             }

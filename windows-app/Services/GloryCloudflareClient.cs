@@ -225,8 +225,8 @@ public sealed class GloryCloudflareClient
                     MaxDevices = maxDevices
                 };
 
-                var embeddedUpdate = ParseUpdateObject(root.Value, "windowsUpdate") ?? ParseUpdateObject(root.Value, "update");
-                var embeddedAnnouncement = ParseAnnouncementObject(root.Value, "announcement");
+                var embeddedUpdate = ParseUpdateObject(root.Value, "windowsUpdate", "update", "appUpdate", "latestUpdate", "release");
+                var embeddedAnnouncement = ParseAnnouncementObject(root.Value, "announcement", "message");
 
                 return new CheckSubscriptionResult(true, false, info, servers, embeddedUpdate, embeddedAnnouncement, null);
             }
@@ -349,8 +349,8 @@ public sealed class GloryCloudflareClient
 
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            var update = ParseUpdateObject(root, "update") ?? ParseUpdateObject(root, "windowsUpdate");
-            var announcement = ParseAnnouncementObject(root, "announcement");
+            var update = ParseUpdateObject(root, "windowsUpdate", "update", "appUpdate", "latestUpdate", "release");
+            var announcement = ParseAnnouncementObject(root, "announcement", "message");
             return new AppMetaResult(update, announcement);
         }
         catch
@@ -454,43 +454,80 @@ public sealed class GloryCloudflareClient
         }
     }
 
-    private static AppUpdateInfo? ParseUpdateObject(JsonElement root, string key)
+    private static AppUpdateInfo? ParseUpdateObject(JsonElement root, params string[] keys)
     {
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(key, out var u) || u.ValueKind != JsonValueKind.Object)
-            return null;
-        var ver = TryGetString(u, "version") ?? string.Empty;
-        var url = TryGetString(u, "downloadUrl") ?? TryGetString(u, "url") ?? string.Empty;
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        JsonElement container = root;
+        if (root.TryGetProperty("data", out var dataObj) && dataObj.ValueKind == JsonValueKind.Object)
+        {
+            container = dataObj;
+        }
+
+        foreach (var src in container.Equals(root) ? new[] { root } : new[] { root, container })
+        {
+            foreach (var key in keys)
+            {
+                if (!src.TryGetProperty(key, out var u) || u.ValueKind != JsonValueKind.Object) continue;
+                var parsed = ParseUpdateFields(u);
+                if (parsed != null) return parsed;
+            }
+        }
+        return ParseUpdateFields(container);
+    }
+
+    private static AppUpdateInfo? ParseUpdateFields(JsonElement u)
+    {
+        if (u.ValueKind != JsonValueKind.Object) return null;
+        var ver = TryGetString(u, "version") ?? TryGetString(u, "latestVersion") ?? string.Empty;
+        var url = TryGetString(u, "downloadUrl")
+            ?? TryGetString(u, "download_url")
+            ?? TryGetString(u, "exeUrl")
+            ?? TryGetString(u, "url")
+            ?? string.Empty;
         if (string.IsNullOrWhiteSpace(ver) || !IsSafeHttpsPublicUrl(url)) return null;
         return new AppUpdateInfo
         {
             Version = ver.Trim(),
-            VersionCode = TryGetInt(u, "versionCode"),
+            VersionCode = TryGetInt(u, "versionCode", TryGetInt(u, "version_code")),
             DownloadUrl = url.Trim(),
-            Changelog = TryGetString(u, "changelog") ?? string.Empty,
-            Force = TryGetBool(u, "force")
+            Changelog = TryGetString(u, "changelog") ?? TryGetString(u, "notes") ?? string.Empty,
+            Force = TryGetBool(u, "force") || TryGetBool(u, "mandatory") || TryGetBool(u, "required")
         };
     }
 
-    private static ServerAnnouncementInfo? ParseAnnouncementObject(JsonElement root, string key)
+    private static ServerAnnouncementInfo? ParseAnnouncementObject(JsonElement root, params string[] keys)
     {
-        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty(key, out var a) || a.ValueKind != JsonValueKind.Object)
-            return null;
-        var title = TryGetString(a, "title") ?? string.Empty;
-        var body = TryGetString(a, "body") ?? TryGetString(a, "message") ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) return null;
-        var id = TryGetString(a, "id");
-        if (string.IsNullOrWhiteSpace(id)) id = $"msg_{title.GetHashCode():X}_{body.GetHashCode():X}";
-        var actionUrl = TryGetString(a, "actionUrl") ?? string.Empty;
-        if (!IsSafeHttpsPublicUrl(actionUrl)) actionUrl = string.Empty;
-        return new ServerAnnouncementInfo
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        JsonElement container = root;
+        if (root.TryGetProperty("data", out var dataObj) && dataObj.ValueKind == JsonValueKind.Object)
         {
-            Id = id.Trim(),
-            Title = title.Trim(),
-            Body = body.Trim(),
-            ActionLabel = TryGetString(a, "actionLabel") ?? string.Empty,
-            ActionUrl = actionUrl,
-            Notify = !a.TryGetProperty("notify", out var np) || np.ValueKind != JsonValueKind.False
-        };
+            container = dataObj;
+        }
+
+        foreach (var src in container.Equals(root) ? new[] { root } : new[] { root, container })
+        {
+            foreach (var key in keys)
+            {
+                if (!src.TryGetProperty(key, out var a) || a.ValueKind != JsonValueKind.Object) continue;
+                var title = TryGetString(a, "title") ?? string.Empty;
+                var body = TryGetString(a, "body") ?? TryGetString(a, "message") ?? TryGetString(a, "text") ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) continue;
+                var id = TryGetString(a, "id");
+                if (string.IsNullOrWhiteSpace(id)) id = $"msg_{title.GetHashCode():X}_{body.GetHashCode():X}";
+                var actionUrl = TryGetString(a, "actionUrl") ?? TryGetString(a, "action_url") ?? string.Empty;
+                if (!IsSafeHttpsPublicUrl(actionUrl)) actionUrl = string.Empty;
+                return new ServerAnnouncementInfo
+                {
+                    Id = id.Trim(),
+                    Title = title.Trim(),
+                    Body = body.Trim(),
+                    ActionLabel = TryGetString(a, "actionLabel") ?? TryGetString(a, "action_label") ?? string.Empty,
+                    ActionUrl = actionUrl,
+                    Notify = !a.TryGetProperty("notify", out var np) || np.ValueKind != JsonValueKind.False
+                };
+            }
+        }
+        return null;
     }
 
     private static void ParseUserInfoHeader(string? header, ref long usedBytes, ref double totalGB, ref long expireAtMs)

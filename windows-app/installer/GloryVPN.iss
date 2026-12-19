@@ -69,7 +69,7 @@ Name: "{autodesktop}\Glory VPN"; Filename: "{app}\GloryVPN.exe"; Tasks: desktopi
 Root: HKCU; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GloryVPN"; ValueData: """{app}\GloryVPN.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "{app}\GloryVPN.exe"; Description: "{cm:LaunchProgram,Glory VPN}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\GloryVPN.exe"; Description: "{cm:LaunchProgram,Glory VPN}"; Flags: nowait postinstall skipifsilent shellexec
 
 [Code]
 procedure StopRunningGloryProcesses();

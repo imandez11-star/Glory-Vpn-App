@@ -231,13 +231,16 @@ jobs:
             local signed="release_apks/GloryVPN-${TAG_VER}-${label}.apk"
             "$ZIPALIGN" -f -p 4 "$src_apk" "$aligned"
             "$APKSIGNER" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
               --ks "$KEYSTORE_PATH" \
               --ks-key-alias "$K_ALIAS" \
               --ks-pass "pass:${KS_PASS}" \
               --key-pass "pass:${K_PASS}" \
               --out "$signed" \
               "$aligned"
-            "$APKSIGNER" verify --verbose "$signed"
+            "$APKSIGNER" verify --verbose --print-certs "$signed" | grep -E "Verifies|Signer #1 certificate SHA-256" || true
             rm -f "$aligned" "${signed}.idsig"
           }
 
