@@ -28,11 +28,13 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +80,8 @@ fun GloryDrawerContent(
     presenceStatus: PresenceStatus?,
     onCopySubLink: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenManageDevices: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onRequestLogout: () -> Unit
 ) {
     val strings = LocalGloryStrings.current
@@ -306,6 +310,45 @@ fun GloryDrawerContent(
                         }
                     }
                 }
+            }
+
+            // Manage Active Devices (when device tracking is enabled on panel)
+            val maxDevItem = presenceStatus?.maxDevices?.takeIf { it > 0 } ?: subscription.maxDevices
+            val onlineCntItem = presenceStatus?.onlineCount ?: 0
+            if (maxDevItem > 0 || onlineCntItem > 0 || presenceStatus?.activeDevices?.isNotEmpty() == true) {
+                DrawerActionItem(
+                    icon = Icons.Rounded.Devices,
+                    iconTint = if (presenceStatus?.allowed == false) palette.crimson else palette.accent,
+                    title = strings.manageDevicesAction,
+                    badgeText = GloryJalaliCalendar.formatDeviceRatio(onlineCntItem, maxDevItem, isPersian),
+                    badgeColor = if (presenceStatus?.allowed == false) palette.crimson else palette.accent,
+                    badgeBg = if (presenceStatus?.allowed == false) palette.crimsonContainer else palette.accentContainer,
+                    testTag = "drawer_manage_devices",
+                    onClick = onOpenManageDevices
+                )
+            }
+
+            // Renew Subscription & Direct Support links (shown when provided by panel)
+            val renewUrl = subscription.renewUrl?.takeIf { it.isNotBlank() }
+            if (renewUrl != null) {
+                DrawerActionItem(
+                    icon = Icons.Rounded.Autorenew,
+                    iconTint = palette.amber,
+                    title = strings.renewSubscriptionAction,
+                    titleColor = palette.amber,
+                    testTag = "drawer_renew_subscription",
+                    onClick = { onOpenExternalUrl(renewUrl) }
+                )
+            }
+            val supportUrl = subscription.supportUrl?.takeIf { it.isNotBlank() }
+            if (supportUrl != null) {
+                DrawerActionItem(
+                    icon = Icons.Rounded.SupportAgent,
+                    iconTint = palette.emerald,
+                    title = strings.supportAction,
+                    testTag = "drawer_support",
+                    onClick = { onOpenExternalUrl(supportUrl) }
+                )
             }
 
             // Single consolidated Settings entry

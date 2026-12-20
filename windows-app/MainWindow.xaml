@@ -275,11 +275,42 @@
                                            TextTrimming="CharacterEllipsis"
                                            MaxWidth="310"/>
 
+                                <!-- Connection Mode Switcher: TUN vs System Proxy -->
+                                <Border Background="{DynamicResource ElevatedBrush}"
+                                        BorderBrush="{DynamicResource BorderBrushTheme}"
+                                        BorderThickness="1"
+                                        CornerRadius="11"
+                                        Padding="4"
+                                        Margin="0,12,0,0"
+                                        Width="310">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="4"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="ProxyModeTunBtn"
+                                                Grid.Column="0"
+                                                Style="{StaticResource SubtleButton}"
+                                                Click="SetProxyModeTun_Click"
+                                                Content="🛡 حالت TUN"
+                                                FontSize="11.5"
+                                                Padding="8,6"/>
+                                        <Button x:Name="ProxyModeSysBtn"
+                                                Grid.Column="2"
+                                                Style="{StaticResource SubtleButton}"
+                                                Click="SetProxyModeSys_Click"
+                                                Content="🌐 پروکسی سیستم"
+                                                FontSize="11.5"
+                                                Padding="8,6"/>
+                                    </Grid>
+                                </Border>
+
                                 <!-- Live Timer & Speed Bar -->
                                 <Border Background="{DynamicResource ElevatedBrush}"
                                         CornerRadius="12"
                                         Padding="12,8"
-                                        Margin="0,14,0,0"
+                                        Margin="0,10,0,0"
                                         Width="310">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -376,6 +407,39 @@
                                              Foreground="{DynamicResource AccentBrush}"
                                              Background="{DynamicResource ElevatedBrush}"
                                              BorderThickness="0"/>
+
+                                <!-- Low Quota / Expiring Soon Renew CTA -->
+                                <Border x:Name="HomeRenewBanner"
+                                        Visibility="Collapsed"
+                                        Background="{DynamicResource AccentSoftBrush}"
+                                        BorderBrush="{DynamicResource WarningBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="11"
+                                        Padding="10,8"
+                                        Margin="0,10,0,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="HomeRenewBannerText"
+                                                   Grid.Column="0"
+                                                   Text="اشتراک شما رو به اتمام است"
+                                                   FontSize="11.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource WarningBrush}"
+                                                   TextWrapping="Wrap"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,8,0"/>
+                                        <Button x:Name="HomeRenewBtn"
+                                                Grid.Column="1"
+                                                Style="{StaticResource PrimaryButton}"
+                                                Click="OpenRenewUrl_Click"
+                                                Content="تمدید اشتراک"
+                                                FontSize="11.5"
+                                                Padding="10,5"/>
+                                    </Grid>
+                                </Border>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -705,6 +769,28 @@
                         <StackPanel MaxWidth="680" HorizontalAlignment="Stretch">
                             <TextBlock x:Name="SettingsRoutingSection" Text="مسیریابی و ابزارها" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentHoverBrush}" Margin="4,0,0,8"/>
 
+                            <!-- Connection Mode Card (TUN vs System Proxy) -->
+                            <Border Background="{DynamicResource CardBrush}"
+                                    BorderBrush="{DynamicResource AccentBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="14"
+                                    Padding="16,12"
+                                    Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock x:Name="SettingsProxyModeTitle" Text="حالت اتصال ویندوز (TUN / System Proxy)" FontWeight="Bold" FontSize="13.5"/>
+                                    <TextBlock x:Name="SettingsProxyModeDesc" Text="حالت TUN تمام دستگاه و Discord Voice را پوشش می‌دهد؛ حالت System Proxy بدون نیاز به درایور Wintun برای مرورگرها و تلگرام عالی است." FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,3,0,10"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="SettingsProxyModeTunBtn" Grid.Column="0" Style="{StaticResource SubtleButton}" Click="SetProxyModeTun_Click" Content="🛡 حالت TUN (کل سیستم)" Padding="12,9"/>
+                                        <Button x:Name="SettingsProxyModeSysBtn" Grid.Column="2" Style="{StaticResource SubtleButton}" Click="SetProxyModeSys_Click" Content="🌐 حالت System Proxy" Padding="12,9"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Bypass Iran Sites & IPs Toggle -->
                             <Border Background="{DynamicResource CardBrush}"
                                     BorderBrush="{DynamicResource EmeraldBrush}"
@@ -845,6 +931,9 @@
                             <StackPanel>
                                 <Button x:Name="NavHomeBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavHome_Click" Content="🏠  صفحه اصلی" Margin="0,0,0,10" Padding="14,12"/>
                                 <Button x:Name="NavSettingsBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="NavSettings_Click" Content="⚙  تنظیمات" Margin="0,0,0,10" Padding="14,12"/>
+                                <Button x:Name="DrawerManageDevicesBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="OpenManageDevices_Click" Content="📱  مدیریت دستگاه‌های آنلاین" Margin="0,0,0,10" Padding="14,12" Visibility="Collapsed"/>
+                                <Button x:Name="DrawerRenewBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="OpenRenewUrl_Click" Content="⚡  تمدید اشتراک" Foreground="{DynamicResource EmeraldBrush}" BorderBrush="{DynamicResource EmeraldBrush}" Margin="0,0,0,10" Padding="14,12" Visibility="Collapsed"/>
+                                <Button x:Name="DrawerSupportBtn" Style="{StaticResource SubtleButton}" HorizontalContentAlignment="Left" Click="OpenSupportUrl_Click" Content="💬  پشتیبانی مستقیم" Margin="0,0,0,10" Padding="14,12" Visibility="Collapsed"/>
                             </StackPanel>
                         </ScrollViewer>
 
@@ -942,10 +1031,10 @@
                 </Border>
             </Grid>
 
-            <!-- ==================== MODAL 3: DEVICE LIMIT EXCEEDED ==================== -->
+            <!-- ==================== MODAL 3: ACTIVE DEVICES & CONCURRENT LIMIT ==================== -->
             <Grid x:Name="DeviceLimitModalOverlay" Visibility="Collapsed">
                 <Border Background="#BB000000"/>
-                <Border Width="450"
+                <Border Width="490"
                         VerticalAlignment="Center"
                         HorizontalAlignment="Center"
                         Background="{DynamicResource CardBrush}"
@@ -956,8 +1045,58 @@
                     <StackPanel>
                         <TextBlock x:Name="DeviceLimitTitle" Text="⛔ محدودیت تعداد کاربر همزمان" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource DangerBrush}" Margin="0,0,0,8"/>
                         <TextBlock x:Name="DeviceLimitReason" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,12"/>
-                        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="12" Padding="12" Margin="0,0,0,16">
-                            <TextBlock x:Name="DeviceLimitListText" TextWrapping="Wrap" FontFamily="Consolas" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                        <Border Background="{DynamicResource ElevatedBrush}" CornerRadius="12" Padding="10" Margin="0,0,0,16" MaxHeight="240">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <ItemsControl x:Name="DeviceLimitItemsControl">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource CardBrush}"
+                                                        BorderBrush="{DynamicResource BorderBrushTheme}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="10"
+                                                        Padding="10,8"
+                                                        Margin="0,0,0,7">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                            <TextBlock Text="{Binding DeviceName}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding MetaLine}" FlowDirection="LeftToRight" FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Border Visibility="{Binding CurrentBadgeVisibility}"
+                                                                    Background="{DynamicResource EmeraldSoftBrush}"
+                                                                    CornerRadius="7"
+                                                                    Padding="8,4">
+                                                                <TextBlock Text="{Binding CurrentBadgeLabel}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource EmeraldBrush}"/>
+                                                            </Border>
+                                                            <Button Visibility="{Binding KickButtonVisibility}"
+                                                                    IsEnabled="{Binding CanKick}"
+                                                                    Style="{StaticResource SubtleButton}"
+                                                                    Foreground="{DynamicResource DangerBrush}"
+                                                                    BorderBrush="{DynamicResource DangerBrush}"
+                                                                    Click="KickDevice_Click"
+                                                                    Tag="{Binding DeviceId}"
+                                                                    Content="{Binding KickLabel}"
+                                                                    FontSize="11.5"
+                                                                    Padding="10,5"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock x:Name="DeviceLimitEmptyText"
+                                               Visibility="Collapsed"
+                                               TextWrapping="Wrap"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               Padding="4"/>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Border>
                         <Grid>
                             <Grid.ColumnDefinitions>

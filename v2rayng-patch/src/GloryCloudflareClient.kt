@@ -80,6 +80,8 @@ data class GloryAnnouncement(
 data class GloryMetaResult(
     val update: GloryAppUpdate? = null,
     val announcement: GloryAnnouncement? = null,
+    val supportUrl: String? = null,
+    val renewUrl: String? = null,
     val endpointNotEnabled: Boolean = false,
     val errorDetail: String? = null
 )
@@ -94,7 +96,9 @@ data class GlorySubInfo(
     val panelOrigin: String,
     val token: String,
     val brandName: String = "GLORY VPN",
-    val maxDevices: Int = 0
+    val maxDevices: Int = 0,
+    val supportUrl: String? = null,
+    val renewUrl: String? = null
 ) {
     val isUnlimitedQuota: Boolean
         get() = totalGB <= 0.0 || totalGB >= 9999.0
@@ -141,6 +145,8 @@ object GlorySessionPrefs {
     private const val KEY_PINNED_SERVERS = "pinned_server_keys"
     private const val KEY_SEEN_ANNOUNCEMENTS = "seen_announcement_ids"
     private const val KEY_MAX_DEVICES = "max_devices"
+    private const val KEY_SUPPORT_URL = "support_url"
+    private const val KEY_RENEW_URL = "renew_url"
     private const val KEY_DEVICE_ID = "glory_device_id"
     private const val KEY_SUB_ID = "v2rayng_sub_id"
 
@@ -156,6 +162,19 @@ object GlorySessionPrefs {
             .putLong(KEY_EXPIRE_AT, GloryJalali.normalizeEpochMillis(info.expireAt))
             .putString(KEY_BRAND, info.brandName)
             .putInt(KEY_MAX_DEVICES, info.maxDevices)
+            .apply {
+                if (!info.supportUrl.isNullOrBlank()) putString(KEY_SUPPORT_URL, info.supportUrl) else remove(KEY_SUPPORT_URL)
+                if (!info.renewUrl.isNullOrBlank()) putString(KEY_RENEW_URL, info.renewUrl) else remove(KEY_RENEW_URL)
+            }
+            .apply()
+    }
+
+    fun updateSupportRenewUrls(context: Context, supportUrl: String?, renewUrl: String?) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .apply {
+                if (!supportUrl.isNullOrBlank()) putString(KEY_SUPPORT_URL, supportUrl)
+                if (!renewUrl.isNullOrBlank()) putString(KEY_RENEW_URL, renewUrl)
+            }
             .apply()
     }
 
@@ -185,7 +204,9 @@ object GlorySessionPrefs {
             panelOrigin = origin,
             token = token,
             brandName = sp.getString(KEY_BRAND, "GLORY VPN") ?: "GLORY VPN",
-            maxDevices = sp.getInt(KEY_MAX_DEVICES, 0)
+            maxDevices = sp.getInt(KEY_MAX_DEVICES, 0),
+            supportUrl = sp.getString(KEY_SUPPORT_URL, null)?.takeIf { it.isNotBlank() },
+            renewUrl = sp.getString(KEY_RENEW_URL, null)?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -448,7 +469,9 @@ object GloryCloudflareClient {
                 subUrl = subUrl,
                 panelOrigin = parts.origin,
                 token = parts.token,
-                maxDevices = maxDevices
+                maxDevices = maxDevices,
+                supportUrl = parseSupportUrl(json),
+                renewUrl = parseRenewUrl(json)
             )
             GloryCheckResult.Ok(
                 info = info,
@@ -689,6 +712,36 @@ object GloryCloudflareClient {
         )
     }
 
+    fun parseSupportUrl(root: JSONObject?): String? = parseSafeUrlField(
+        root,
+        listOf("supportUrl", "support_url", "telegramUrl", "telegram_url", "supportLink", "support")
+    )
+
+    fun parseRenewUrl(root: JSONObject?): String? = parseSafeUrlField(
+        root,
+        listOf("renewUrl", "renew_url", "buyUrl", "buy_url", "shopUrl", "subscribeUrl", "renewLink", "renew")
+    )
+
+    private fun parseSafeUrlField(root: JSONObject?, keys: List<String>): String? {
+        if (root == null) return null
+        val dataObj = root.optJSONObject("data")
+        val containers = listOfNotNull(
+            root,
+            dataObj,
+            root.optJSONObject("links"),
+            dataObj?.optJSONObject("links")
+        )
+        for (obj in containers) {
+            for (key in keys) {
+                val raw = obj.optString(key, "").trim()
+                if (raw.isNotBlank() && !raw.equals("null", ignoreCase = true) && isSafeHttpsPublicUrl(raw)) {
+                    return raw
+                }
+            }
+        }
+        return null
+    }
+
     fun parsePresence(root: JSONObject): GloryPresenceResult {
         val status = root.optString("status", "ok").trim()
         val allowed = if (root.has("allowed")) {
@@ -729,7 +782,8 @@ object GloryCloudflareClient {
         deviceId: String,
         deviceName: String,
         appVersion: String,
-        vpnConnected: Boolean
+        vpnConnected: Boolean,
+        targetDeviceId: String? = null
     ): GloryPresenceResult? {
         val presenceUrl = "$panelOrigin/api/app/presence/$token"
         var conn: HttpURLConnection? = null
@@ -741,6 +795,9 @@ object GloryCloudflareClient {
                 put("platform", "android")
                 put("appVersion", appVersion)
                 put("vpnConnected", vpnConnected)
+                if (!targetDeviceId.isNullOrBlank()) {
+                    put("targetDeviceId", targetDeviceId)
+                }
                 put("ts", System.currentTimeMillis())
             }
             conn = (URL(presenceUrl).openConnection() as HttpURLConnection).apply {
@@ -825,7 +882,9 @@ object GloryCloudflareClient {
             } ?: return GloryMetaResult()
             GloryMetaResult(
                 update = parseAppUpdate(json),
-                announcement = parseAnnouncement(json)
+                announcement = parseAnnouncement(json),
+                supportUrl = parseSupportUrl(json),
+                renewUrl = parseRenewUrl(json)
             )
         } catch (e: Exception) {
             GloryMetaResult(errorDetail = e.localizedMessage ?: "Connection failed")

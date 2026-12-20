@@ -125,7 +125,20 @@ data class GloryStrings(
     val settingsSubtitle: String,
     val settingsRoutingSection: String,
     val settingsAppearanceSection: String,
-    val settingsAboutSection: String
+    val settingsAboutSection: String,
+    val kickDeviceAction: String,
+    val kickingDeviceLabel: String,
+    val deviceKickedToast: String,
+    val kickNotSupportedToast: String,
+    val manageDevicesAction: String,
+    val activeDevicesDialogTitle: String,
+    val activeDevicesDialogDesc: String,
+    val currentDeviceBadge: String,
+    val closeAction: String,
+    val renewSubscriptionAction: String,
+    val supportAction: String,
+    val lowQuotaRenewBanner: String,
+    val lowDaysRenewBanner: String
 )
 
 val PersianStrings = GloryStrings(
@@ -249,7 +262,20 @@ val PersianStrings = GloryStrings(
     settingsSubtitle = "مسیریابی، ابزارها، ظاهر و بروزرسانی برنامه",
     settingsRoutingSection = "مسیریابی و ابزارها",
     settingsAppearanceSection = "ظاهر و زبان",
-    settingsAboutSection = "بروزرسانی و درباره برنامه"
+    settingsAboutSection = "بروزرسانی و درباره برنامه",
+    kickDeviceAction = "قطع اتصال",
+    kickingDeviceLabel = "در حال قطع...",
+    deviceKickedToast = "اتصال دستگاه انتخاب‌شده با موفقیت قطع شد.",
+    kickNotSupportedToast = "امکان قطع اتصال از راه دور در نسخه فعلی پنل فعال نیست.",
+    manageDevicesAction = "مدیریت دستگاه‌های متصل",
+    activeDevicesDialogTitle = "دستگاه‌های آنلاین اشتراک",
+    activeDevicesDialogDesc = "می‌توانید دستگاه‌های فعال روی اشتراک خود را مشاهده یا اتصال آن‌ها را قطع کنید.",
+    currentDeviceBadge = "این دستگاه",
+    closeAction = "بستن",
+    renewSubscriptionAction = "تمدید اشتراک",
+    supportAction = "پشتیبانی مستقیم",
+    lowQuotaRenewBanner = "بیش از ۸۰٪ حجم اشتراک شما مصرف شده است. برای جلوگیری از قطعی، اشتراک را تمدید کنید.",
+    lowDaysRenewBanner = "زمان اشتراک شما رو به اتمام است. همین حالا اشتراک خود را تمدید کنید."
 )
 
 val EnglishStrings = GloryStrings(
@@ -373,7 +399,20 @@ val EnglishStrings = GloryStrings(
     settingsSubtitle = "Routing, tools, appearance & updates",
     settingsRoutingSection = "Routing & Tools",
     settingsAppearanceSection = "Appearance & Language",
-    settingsAboutSection = "Updates & About"
+    settingsAboutSection = "Updates & About",
+    kickDeviceAction = "Kick",
+    kickingDeviceLabel = "Kicking...",
+    deviceKickedToast = "Selected device has been disconnected.",
+    kickNotSupportedToast = "Remote device kick is not enabled on the panel yet.",
+    manageDevicesAction = "Manage Active Devices",
+    activeDevicesDialogTitle = "Active Online Devices",
+    activeDevicesDialogDesc = "View devices currently online on your subscription or disconnect another device.",
+    currentDeviceBadge = "This Device",
+    closeAction = "Close",
+    renewSubscriptionAction = "Renew Subscription",
+    supportAction = "Direct Support",
+    lowQuotaRenewBanner = "Over 80% of your data quota is used. Renew your plan to stay connected.",
+    lowDaysRenewBanner = "Your subscription is expiring soon. Renew now to avoid interruption."
 )
 
 fun stringsFor(language: AppLanguage): GloryStrings = when (language) {

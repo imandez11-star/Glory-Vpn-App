@@ -29,7 +29,9 @@ public sealed record UsageSyncResult(
 
 public sealed record AppMetaResult(
     AppUpdateInfo? Update,
-    ServerAnnouncementInfo? Announcement
+    ServerAnnouncementInfo? Announcement,
+    string? SupportUrl = null,
+    string? RenewUrl = null
 );
 
 public sealed class GloryCloudflareClient
@@ -211,6 +213,9 @@ public sealed class GloryCloudflareClient
                     }
                 }
 
+                var supportUrl = ParseSafeUrlField(root.Value, "supportUrl", "support_url", "telegramUrl", "telegram_url", "supportLink", "support");
+                var renewUrl = ParseSafeUrlField(root.Value, "renewUrl", "renew_url", "buyUrl", "buy_url", "shopUrl", "subscribeUrl", "renewLink", "renew");
+
                 var info = new SubscriptionInfo
                 {
                     Username = username,
@@ -222,7 +227,9 @@ public sealed class GloryCloudflareClient
                     DaysLeft = daysLeft,
                     TotalGB = totalGB,
                     UsedBytes = usedBytes,
-                    MaxDevices = maxDevices
+                    MaxDevices = maxDevices,
+                    SupportUrl = supportUrl ?? string.Empty,
+                    RenewUrl = renewUrl ?? string.Empty
                 };
 
                 var embeddedUpdate = ParseUpdateObject(root.Value, "windowsUpdate", "update", "appUpdate", "latestUpdate", "release");
@@ -245,21 +252,27 @@ public sealed class GloryCloudflareClient
         string deviceName,
         string appVersion,
         bool vpnConnected,
+        string? targetDeviceId = null,
         CancellationToken ct = default)
     {
         try
         {
             var url = $"{panelOrigin}/api/app/presence/{token}";
-            var payload = JsonSerializer.Serialize(new
+            var payloadMap = new Dictionary<string, object>
             {
-                action,
-                deviceId,
-                deviceName,
-                platform = "windows",
-                appVersion,
-                vpnConnected,
-                ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-            });
+                ["action"] = action,
+                ["deviceId"] = deviceId,
+                ["deviceName"] = deviceName,
+                ["platform"] = "windows",
+                ["appVersion"] = appVersion,
+                ["vpnConnected"] = vpnConnected,
+                ["ts"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+            if (!string.IsNullOrWhiteSpace(targetDeviceId))
+            {
+                payloadMap["targetDeviceId"] = targetDeviceId.Trim();
+            }
+            var payload = JsonSerializer.Serialize(payloadMap);
 
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
@@ -351,11 +364,13 @@ public sealed class GloryCloudflareClient
             var root = doc.RootElement;
             var update = ParseUpdateObject(root, "windowsUpdate", "update", "appUpdate", "latestUpdate", "release");
             var announcement = ParseAnnouncementObject(root, "announcement", "message");
-            return new AppMetaResult(update, announcement);
+            var supportUrl = ParseSafeUrlField(root, "supportUrl", "support_url", "telegramUrl", "telegram_url", "supportLink", "support");
+            var renewUrl = ParseSafeUrlField(root, "renewUrl", "renew_url", "buyUrl", "buy_url", "shopUrl", "subscribeUrl", "renewLink", "renew");
+            return new AppMetaResult(update, announcement, supportUrl, renewUrl);
         }
         catch
         {
-            return new AppMetaResult(null, null);
+            return new AppMetaResult(null, null, null, null);
         }
     }
 
@@ -576,6 +591,26 @@ public sealed class GloryCloudflareClient
         if (p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var n)) return n;
         if (p.ValueKind == JsonValueKind.String && double.TryParse(p.GetString(), System.Globalization.CultureInfo.InvariantCulture, out var s)) return s;
         return fallback;
+    }
+
+    private static string? ParseSafeUrlField(JsonElement root, params string[] keys)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        var sources = new List<JsonElement> { root };
+        if (root.TryGetProperty("data", out var dataObj) && dataObj.ValueKind == JsonValueKind.Object)
+            sources.Add(dataObj);
+        if (root.TryGetProperty("links", out var linksObj) && linksObj.ValueKind == JsonValueKind.Object)
+            sources.Add(linksObj);
+
+        foreach (var src in sources)
+        {
+            foreach (var key in keys)
+            {
+                var raw = TryGetString(src, key)?.Trim();
+                if (IsSafeHttpsPublicUrl(raw)) return raw;
+            }
+        }
+        return null;
     }
 
     private static bool TryGetBool(JsonElement? el, string key)

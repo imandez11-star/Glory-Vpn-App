@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -7,12 +9,16 @@ using GloryVpn.Windows.Models;
 namespace GloryVpn.Windows.Services;
 
 /// <summary>
-/// Builds a battle-tested sing-box 1.11.x JSON configuration for Windows with:
-/// - Native OS DNS (`local`) for proxy server resolution (fixes Iran ISP UDP-53 blocks!)
-/// - WebSocket `?ed=2048` early-data extraction & forced `http/1.1` ALPN (fixes Cloudflare/CDN WS stalls!)
-/// - Wintun TUN (`mtu: 9000`, `stack: mixed`, `endpoint_independent_nat: true`, LAN exclusion)
-/// - Pro per-process Split Tunneling with Discord Voice + Go Live & Telegram DC IP support
-/// - Loopback-only Clash API with per-session Bearer secret for exact proxy traffic accounting
+/// Builds a battle-tested sing-box 1.11.x JSON configuration for Windows supporting both:
+/// 1) Wintun TUN Mode (full-device VPN, per-process Split Tunneling, Discord Voice + Go Live)
+/// 2) System Proxy Mode (HTTP/SOCKS5 mixed inbound, zero Wintun driver dependency)
+///
+/// Key Windows reliability fixes:
+/// - NEVER uses `"address": "local"` on Windows TUN (avoids Windows Dnscache/svchost circular DNS deadlock!)
+/// - Uses detected physical NIC IPv4 DNS + pre-resolved server IPv4 while preserving original TLS SNI & WS Host
+/// - Removes `route_exclude_address` on TUN so poisoned ISP router DNS (192.168.1.1 -> 10.10.34.x) is cleanly hijacked
+/// - Normalizes Xray-only VLESS flows (e.g. `xtls-rprx-vision-udp443` -> `xtls-rprx-vision`) & uTLS fingerprints
+/// - Supports WebSocket `?ed=2048` early-data, forced `http/1.1` ALPN, gRPC, HTTPUpgrade, and TCP+HTTP obfuscation
 /// </summary>
 public static class SingBoxConfigBuilder
 {
@@ -101,32 +107,48 @@ public static class SingBoxConfigBuilder
         bool discordVoiceBoost,
         int clashApiPort,
         string clashApiSecret,
-        int mixedProxyPort = 10808)
+        int mixedProxyPort = 10828,
+        WindowsProxyMode proxyMode = WindowsProxyMode.Tun,
+        string? physicalDnsIp = null,
+        string? resolvedServerIp = null,
+        bool useRuleSets = true)
     {
-        var outbound = BuildProxyOutbound(node);
-        var expandedProcs = ExpandProcessList(selectedProcesses, discordVoiceBoost, out var hasDiscord, out var hasTelegram);
+        var outbound = BuildProxyOutbound(node, resolvedServerIp);
+        var isTunMode = proxyMode == WindowsProxyMode.Tun;
+        var expandedProcs = isTunMode
+            ? ExpandProcessList(selectedProcesses, discordVoiceBoost, out var hasDiscord, out var hasTelegram)
+            : new List<string>();
+        if (!isTunMode)
+        {
+            hasDiscord = false;
+            hasTelegram = false;
+        }
 
         var geositeIrPath = Path.Combine(coreDir, "geosite-ir.srs");
         var geoipIrPath = Path.Combine(coreDir, "geoip-ir.srs");
-        var hasGeositeIr = File.Exists(geositeIrPath);
-        var hasGeoipIr = File.Exists(geoipIrPath);
+        var hasGeositeIr = useRuleSets && File.Exists(geositeIrPath);
+        var hasGeoipIr = useRuleSets && File.Exists(geoipIrPath);
 
-        // CRITICAL FIX: Use `local` (Windows native DNS) for resolving the VPN server hostname & direct/.ir traffic!
-        // Plain UDP 1.1.1.1:53 is frequently dropped on Iranian ISPs, which previously prevented sing-box from connecting.
+        // CRITICAL WINDOWS FIX:
+        // Never use `"address": "local"` on Windows TUN — it delegates to Windows Dnscache (svchost.exe),
+        // whose UDP-53 query loops back into GloryTUN -> dns-remote -> proxy -> dns-local (infinite deadlock!).
+        // Using the real physical NIC IPv4 DNS (or 223.5.5.5 fallback) over `detour: direct` + `auto_detect_interface: true`
+        // sends UDP directly out the physical adapter with ZERO loopback!
+        var localDnsAddress = IsValidIpv4(physicalDnsIp) ? physicalDnsIp!.Trim() : "223.5.5.5";
+
         var dnsServers = new List<object>
         {
             new Dictionary<string, object>
             {
                 ["tag"] = "dns-remote",
                 ["address"] = "https://1.1.1.1/dns-query",
-                ["address_resolver"] = "dns-local",
                 ["strategy"] = "prefer_ipv4",
                 ["detour"] = "proxy"
             },
             new Dictionary<string, object>
             {
                 ["tag"] = "dns-local",
-                ["address"] = "local",
+                ["address"] = localDnsAddress,
                 ["strategy"] = "prefer_ipv4",
                 ["detour"] = "direct"
             }
@@ -141,7 +163,7 @@ public static class SingBoxConfigBuilder
             }
         };
 
-        if (hasDiscord || splitMode != SplitTunnelMode.ProxySelected)
+        if (isTunMode && (hasDiscord || splitMode != SplitTunnelMode.ProxySelected))
         {
             dnsRules.Add(new Dictionary<string, object>
             {
@@ -150,7 +172,7 @@ public static class SingBoxConfigBuilder
             });
         }
 
-        if (splitMode == SplitTunnelMode.ProxySelected && expandedProcs.Count > 0)
+        if (isTunMode && splitMode == SplitTunnelMode.ProxySelected && expandedProcs.Count > 0)
         {
             dnsRules.Add(new Dictionary<string, object>
             {
@@ -158,7 +180,7 @@ public static class SingBoxConfigBuilder
                 ["server"] = "dns-remote"
             });
         }
-        else if (splitMode == SplitTunnelMode.BypassSelected && expandedProcs.Count > 0)
+        else if (isTunMode && splitMode == SplitTunnelMode.BypassSelected && expandedProcs.Count > 0)
         {
             dnsRules.Add(new Dictionary<string, object>
             {
@@ -167,7 +189,7 @@ public static class SingBoxConfigBuilder
             });
         }
 
-        if (bypassIran && splitMode != SplitTunnelMode.ProxySelected)
+        if (bypassIran && (!isTunMode || splitMode != SplitTunnelMode.ProxySelected))
         {
             if (hasGeositeIr)
             {
@@ -184,10 +206,10 @@ public static class SingBoxConfigBuilder
             });
         }
 
-        var dnsFinal = splitMode == SplitTunnelMode.ProxySelected ? "dns-local" : "dns-remote";
+        var dnsFinal = isTunMode && splitMode == SplitTunnelMode.ProxySelected ? "dns-local" : "dns-remote";
 
         var ruleSets = new List<object>();
-        if (bypassIran)
+        if (bypassIran && (!isTunMode || splitMode != SplitTunnelMode.ProxySelected))
         {
             if (hasGeositeIr)
             {
@@ -221,29 +243,38 @@ public static class SingBoxConfigBuilder
             {
                 ["protocol"] = "dns",
                 ["action"] = "hijack-dns"
-            },
-            // CRITICAL FIX: Must appear BEFORE GloryVPN.exe direct bypass!
-            // Otherwise GloryVPN's own real-tunnel health check to 127.0.0.1:10808 gets routed DIRECT.
-            new Dictionary<string, object>
-            {
-                ["inbound"] = new[] { "mixed-in" },
-                ["outbound"] = "proxy"
-            },
-            new Dictionary<string, object>
-            {
-                ["ip_is_private"] = true,
-                ["outbound"] = "direct"
-            },
-            // Never loop GloryVPN's panel API requests or sing-box back into TUN
-            new Dictionary<string, object>
-            {
-                ["process_name"] = new[] { "GloryVPN.exe", "sing-box.exe" },
-                ["outbound"] = "direct"
             }
         };
 
+        if (isTunMode)
+        {
+            // In TUN mode, route explicit mixed-in connections (including GloryVPN's own tunnel health probe)
+            // directly to proxy BEFORE the GloryVPN.exe direct bypass rule.
+            routeRules.Add(new Dictionary<string, object>
+            {
+                ["inbound"] = new[] { "mixed-in" },
+                ["outbound"] = "proxy"
+            });
+        }
+
+        routeRules.Add(new Dictionary<string, object>
+        {
+            ["ip_is_private"] = true,
+            ["outbound"] = "direct"
+        });
+
+        if (isTunMode)
+        {
+            // Never loop GloryVPN's panel API requests or sing-box back into TUN
+            routeRules.Add(new Dictionary<string, object>
+            {
+                ["process_name"] = new[] { "GloryVPN.exe", "sing-box.exe" },
+                ["outbound"] = "direct"
+            });
+        }
+
         string finalOutbound;
-        if (splitMode == SplitTunnelMode.ProxySelected && expandedProcs.Count > 0)
+        if (isTunMode && splitMode == SplitTunnelMode.ProxySelected && expandedProcs.Count > 0)
         {
             routeRules.Add(new Dictionary<string, object>
             {
@@ -273,7 +304,7 @@ public static class SingBoxConfigBuilder
         }
         else
         {
-            if (splitMode == SplitTunnelMode.BypassSelected && expandedProcs.Count > 0)
+            if (isTunMode && splitMode == SplitTunnelMode.BypassSelected && expandedProcs.Count > 0)
             {
                 routeRules.Add(new Dictionary<string, object>
                 {
@@ -318,11 +349,14 @@ public static class SingBoxConfigBuilder
             routeObj["rule_set"] = ruleSets;
         }
 
-        // Official sing-box Windows Wintun TUN configuration:
-        // mtu 1400 + strict_route false avoids PMTU TLS stalls & WSL/Hyper-V/LAN DNS lockouts on Windows
-        var inbounds = new List<object>
+        var inbounds = new List<object>();
+        if (isTunMode)
         {
-            new Dictionary<string, object>
+            // Clean Wintun TUN config:
+            // - 198.18.0.1/30 (RFC 2544 benchmark range — zero collision with LAN/Docker/WSL)
+            // - NO route_exclude_address so router DNS (e.g. 192.168.1.1:53) enters TUN and gets hijacked cleanly
+            //   while non-DNS LAN traffic still exits direct via `ip_is_private: true`.
+            inbounds.Add(new Dictionary<string, object>
             {
                 ["type"] = "tun",
                 ["tag"] = "tun-in",
@@ -331,25 +365,19 @@ public static class SingBoxConfigBuilder
                 ["mtu"] = 1400,
                 ["auto_route"] = true,
                 ["strict_route"] = false,
-                ["route_exclude_address"] = new[]
-                {
-                    "192.168.0.0/16",
-                    "10.0.0.0/8",
-                    "172.16.0.0/12",
-                    "169.254.0.0/16"
-                },
                 ["stack"] = "mixed",
                 ["endpoint_independent_nat"] = true,
                 ["udp_timeout"] = "5m"
-            },
-            new Dictionary<string, object>
-            {
-                ["type"] = "mixed",
-                ["tag"] = "mixed-in",
-                ["listen"] = "127.0.0.1",
-                ["listen_port"] = mixedProxyPort
-            }
-        };
+            });
+        }
+
+        inbounds.Add(new Dictionary<string, object>
+        {
+            ["type"] = "mixed",
+            ["tag"] = "mixed-in",
+            ["listen"] = "127.0.0.1",
+            ["listen_port"] = mixedProxyPort
+        });
 
         var config = new Dictionary<string, object>
         {
@@ -394,6 +422,14 @@ public static class SingBoxConfigBuilder
         });
     }
 
+    private static bool IsValidIpv4(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        return IPAddress.TryParse(candidate.Trim(), out var ip) &&
+               ip.AddressFamily == AddressFamily.InterNetwork &&
+               !IPAddress.IsLoopback(ip);
+    }
+
     private static List<string> ExpandProcessList(
         IEnumerable<string> selectedProcesses,
         bool discordVoiceBoost,
@@ -423,7 +459,7 @@ public static class SingBoxConfigBuilder
         return set.ToList();
     }
 
-    private static Dictionary<string, object> BuildProxyOutbound(ServerNode node)
+    private static Dictionary<string, object> BuildProxyOutbound(ServerNode node, string? resolvedServerIp)
     {
         var uriStr = node.RawUri.Trim();
         var lower = uriStr.ToLowerInvariant();
@@ -435,6 +471,16 @@ public static class SingBoxConfigBuilder
         else if (lower.StartsWith("hy2://") || lower.StartsWith("hysteria2://")) ob = BuildHysteria2Outbound(uriStr);
         else if (lower.StartsWith("tuic://")) ob = BuildTuicOutbound(uriStr);
         else throw new NotSupportedException($"Unsupported protocol: {node.Protocol}");
+
+        // If we successfully pre-resolved the server hostname to an IPv4 BEFORE bringing up TUN,
+        // connect directly to the IPv4 while keeping original TLS SNI and WS/HTTP Host header intact!
+        if (IsValidIpv4(resolvedServerIp) &&
+            ob.TryGetValue("server", out var srvObj) &&
+            srvObj is string srvStr &&
+            !IPAddress.TryParse(srvStr, out _))
+        {
+            ob["server"] = resolvedServerIp!.Trim();
+        }
 
         if (!ob.ContainsKey("domain_strategy"))
         {
@@ -467,20 +513,42 @@ public static class SingBoxConfigBuilder
             ["uuid"] = uuid
         };
 
-        var flow = qs.GetValueOrDefault("flow", string.Empty).Trim();
+        var flow = NormalizeVlessFlow(qs.GetValueOrDefault("flow", string.Empty));
         if (!string.IsNullOrWhiteSpace(flow) && transportType is "tcp" or "" or "raw")
         {
             ob["flow"] = flow;
-            ob["packet_encoding"] = qs.GetValueOrDefault("packetEncoding", "xudp");
+            ob["packet_encoding"] = NormalizePacketEncoding(qs.GetValueOrDefault("packetEncoding", "xudp"));
         }
         else if (qs.TryGetValue("packetEncoding", out var pe) && !string.IsNullOrWhiteSpace(pe))
         {
-            ob["packet_encoding"] = pe;
+            var normalizedPe = NormalizePacketEncoding(pe);
+            if (!string.IsNullOrWhiteSpace(normalizedPe))
+            {
+                ob["packet_encoding"] = normalizedPe;
+            }
         }
 
         ApplyTlsOrReality(ob, host, qs, defaultSecurity: "none", transportType: transportType);
         ApplyTransport(ob, qs, host);
         return ob;
+    }
+
+    private static string NormalizeVlessFlow(string rawFlow)
+    {
+        var f = (rawFlow ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(f) || f == "none") return string.Empty;
+        // Xray panels often emit `xtls-rprx-vision-udp443`, which sing-box rejects; sing-box expects `xtls-rprx-vision`
+        if (f.StartsWith("xtls-rprx-vision", StringComparison.Ordinal))
+        {
+            return "xtls-rprx-vision";
+        }
+        return string.Empty;
+    }
+
+    private static string NormalizePacketEncoding(string raw)
+    {
+        var v = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        return v is "xudp" or "packetaddr" ? v : "xudp";
     }
 
     private static Dictionary<string, object> BuildTrojanOutbound(string uriStr)
@@ -524,6 +592,7 @@ public static class SingBoxConfigBuilder
         var scy = GetS("scy", "auto");
         if (string.IsNullOrWhiteSpace(scy)) scy = "auto";
         var net = GetS("net", "tcp").ToLowerInvariant();
+        var headerType = GetS("type", "none").ToLowerInvariant();
 
         var ob = new Dictionary<string, object>
         {
@@ -549,7 +618,7 @@ public static class SingBoxConfigBuilder
                 ["server_name"] = sni,
                 ["insecure"] = true
             };
-            var fp = GetS("fp");
+            var fp = NormalizeFingerprint(GetS("fp"));
             if (!string.IsNullOrWhiteSpace(fp))
             {
                 tls["utls"] = new Dictionary<string, object> { ["enabled"] = true, ["fingerprint"] = fp };
@@ -572,6 +641,7 @@ public static class SingBoxConfigBuilder
         var qs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["type"] = net,
+            ["headerType"] = headerType,
             ["host"] = wsHost,
             ["path"] = GetS("path", "/"),
             ["serviceName"] = GetS("path", string.Empty)
@@ -635,9 +705,10 @@ public static class SingBoxConfigBuilder
 
     private static Dictionary<string, object> BuildHysteria2Outbound(string uriStr)
     {
-        var normalized = uriStr.StartsWith("hy2://", StringComparison.OrdinalIgnoreCase)
-            ? "hysteria2://" + uriStr["hy2://".Length..]
-            : uriStr;
+        var stripped = StripFragment(uriStr);
+        var normalized = stripped.StartsWith("hy2://", StringComparison.OrdinalIgnoreCase)
+            ? "hysteria2://" + stripped["hy2://".Length..]
+            : stripped;
         var uri = new Uri(normalized);
         var qs = ProxyLinkParser.ParseQuery(uri.Query);
         var host = uri.Host.Trim('[', ']');
@@ -673,7 +744,7 @@ public static class SingBoxConfigBuilder
 
     private static Dictionary<string, object> BuildTuicOutbound(string uriStr)
     {
-        var uri = new Uri(uriStr);
+        var uri = new Uri(StripFragment(uriStr));
         var qs = ProxyLinkParser.ParseQuery(uri.Query);
         var userInfo = Uri.UnescapeDataString(uri.UserInfo);
         var parts = userInfo.Split(':', 2);
@@ -699,6 +770,18 @@ public static class SingBoxConfigBuilder
         };
     }
 
+    private static string NormalizeFingerprint(string raw)
+    {
+        var fp = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(fp) || fp == "none") return string.Empty;
+        return fp switch
+        {
+            "random" => "randomized",
+            "chrome" or "firefox" or "safari" or "ios" or "android" or "edge" or "360" or "qq" or "randomized" => fp,
+            _ => "chrome"
+        };
+    }
+
     private static void ApplyTlsOrReality(
         Dictionary<string, object> ob,
         string host,
@@ -709,8 +792,8 @@ public static class SingBoxConfigBuilder
         var security = qs.GetValueOrDefault("security", defaultSecurity).ToLowerInvariant();
         if (security is not ("tls" or "reality")) return;
 
-        var sni = qs.GetValueOrDefault("sni", string.Empty);
-        if (string.IsNullOrWhiteSpace(sni)) sni = qs.GetValueOrDefault("host", host);
+        var sni = qs.GetValueOrDefault("sni", string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(sni)) sni = qs.GetValueOrDefault("host", host).Trim();
         if (string.IsNullOrWhiteSpace(sni)) sni = host;
 
         var tls = new Dictionary<string, object>
@@ -725,12 +808,12 @@ public static class SingBoxConfigBuilder
             tls["insecure"] = true;
         }
 
-        // CRITICAL FIX: Never allow h2 ALPN on WebSocket or HTTPUpgrade — TLS would negotiate HTTP/2 and break WS 101 Upgrade!
+        // Never allow h2 ALPN on WebSocket or HTTPUpgrade — TLS would negotiate HTTP/2 and break WS 101 Upgrade
         if (transportType is "ws" or "httpupgrade")
         {
             tls["alpn"] = new[] { "http/1.1" };
         }
-        else
+        else if (security != "reality")
         {
             var alpn = qs.GetValueOrDefault("alpn", string.Empty);
             if (!string.IsNullOrWhiteSpace(alpn))
@@ -739,10 +822,12 @@ public static class SingBoxConfigBuilder
             }
         }
 
-        var fp = qs.GetValueOrDefault("fp", string.Empty).Trim();
-        if (!string.Equals(fp, "none", StringComparison.OrdinalIgnoreCase))
+        var rawFp = qs.GetValueOrDefault("fp", string.Empty).Trim();
+        var isExplicitNone = string.Equals(rawFp, "none", StringComparison.OrdinalIgnoreCase);
+        if (security == "reality" || !isExplicitNone)
         {
-            var effectiveFp = string.IsNullOrWhiteSpace(fp) ? "chrome" : fp;
+            var effectiveFp = NormalizeFingerprint(rawFp);
+            if (string.IsNullOrWhiteSpace(effectiveFp)) effectiveFp = "chrome";
             tls["utls"] = new Dictionary<string, object>
             {
                 ["enabled"] = true,
@@ -771,21 +856,38 @@ public static class SingBoxConfigBuilder
     private static void ApplyTransport(Dictionary<string, object> ob, Dictionary<string, string> qs, string serverHost = "")
     {
         var type = qs.GetValueOrDefault("type", "tcp").ToLowerInvariant();
+        var headerType = qs.GetValueOrDefault("headerType", "none").ToLowerInvariant();
         var host = qs.GetValueOrDefault("host", string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(host))
         {
             var sniCandidate = qs.GetValueOrDefault("sni", string.Empty).Trim();
-            if (!string.IsNullOrWhiteSpace(sniCandidate) && !System.Net.IPAddress.TryParse(sniCandidate, out _))
+            if (!string.IsNullOrWhiteSpace(sniCandidate) && !IPAddress.TryParse(sniCandidate, out _))
             {
                 host = sniCandidate;
             }
-            else if (!string.IsNullOrWhiteSpace(serverHost) && !System.Net.IPAddress.TryParse(serverHost, out _))
+            else if (!string.IsNullOrWhiteSpace(serverHost) && !IPAddress.TryParse(serverHost, out _))
             {
                 host = serverHost;
             }
         }
         var path = qs.GetValueOrDefault("path", "/");
         if (string.IsNullOrWhiteSpace(path)) path = "/";
+
+        // Handle TCP + HTTP header obfuscation (common in non-TLS VLESS/VMess configs)
+        if ((type is "tcp" or "raw" or "") && headerType == "http")
+        {
+            var httpObfs = new Dictionary<string, object>
+            {
+                ["type"] = "http",
+                ["path"] = path
+            };
+            if (!string.IsNullOrWhiteSpace(host))
+            {
+                httpObfs["host"] = host.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+            ob["transport"] = httpObfs;
+            return;
+        }
 
         switch (type)
         {

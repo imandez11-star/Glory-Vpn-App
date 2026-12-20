@@ -3,6 +3,8 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text.Json;
 using GloryVpn.Windows.Models;
 
@@ -19,20 +21,25 @@ public sealed class SingBoxCoreManager : IDisposable
 {
     private readonly string _coreDir;
     private readonly string _runtimeDir;
+    private readonly WindowsSystemProxyManager _systemProxy;
     private readonly HttpClient _clashHttp;
     private readonly object _procLock = new();
 
     private Process? _process;
     private volatile bool _intentionalStop;
     private int _clashPort = 19090;
-    private int _mixedPort = 10808;
+    private int _mixedPort = 10828;
     private string _clashSecret = string.Empty;
+    private WindowsProxyMode _activeProxyMode = WindowsProxyMode.Tun;
     private long _lastObservedProxyUpload = -1;
     private long _lastObservedProxyDownload = -1;
     private volatile string? _lastCoreError;
 
     public event Action<string, LogLevel>? LogReceived;
     public event Action<string?>? CoreExited;
+
+    public int MixedPort => _mixedPort;
+    public WindowsProxyMode ActiveProxyMode => _activeProxyMode;
 
     public bool IsRunning
     {
@@ -51,6 +58,7 @@ public sealed class SingBoxCoreManager : IDisposable
         _coreDir = Path.Combine(AppContext.BaseDirectory, "core");
         _runtimeDir = Path.Combine(dataDir, "runtime");
         Directory.CreateDirectory(_runtimeDir);
+        _systemProxy = new WindowsSystemProxyManager(_runtimeDir);
 
         _clashHttp = new HttpClient(new HttpClientHandler { UseProxy = false })
         {
@@ -60,7 +68,12 @@ public sealed class SingBoxCoreManager : IDisposable
 
     public string CoreDirectory => _coreDir;
 
-    public bool IsCoreBinaryAvailable(out string missingMessage)
+    public void CleanupStaleSystemProxyOnStartup()
+    {
+        _systemProxy.CleanupStaleProxyOnStartup();
+    }
+
+    public bool IsCoreBinaryAvailable(WindowsProxyMode proxyMode, out string missingMessage)
     {
         var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
         var wintunDll = Path.Combine(_coreDir, "wintun.dll");
@@ -69,9 +82,9 @@ public sealed class SingBoxCoreManager : IDisposable
             missingMessage = $"فایل هسته sing-box.exe در مسیر {_coreDir} یافت نشد.";
             return false;
         }
-        if (!File.Exists(wintunDll))
+        if (proxyMode == WindowsProxyMode.Tun && !File.Exists(wintunDll))
         {
-            missingMessage = $"درایور wintun.dll در مسیر {_coreDir} یافت نشد.";
+            missingMessage = $"درایور wintun.dll یافت نشد. می‌توانید از حالت System Proxy استفاده کنید.";
             return false;
         }
         missingMessage = string.Empty;
@@ -83,12 +96,13 @@ public sealed class SingBoxCoreManager : IDisposable
         bool bypassIran,
         SplitTunnelMode splitMode,
         IEnumerable<string> splitProcesses,
-        bool discordVoiceBoost)
+        bool discordVoiceBoost,
+        WindowsProxyMode proxyMode = WindowsProxyMode.Tun)
     {
         // Stop cleanly on background thread first (never deadlocks UI thread!)
         await StopAsync();
 
-        if (!IsCoreBinaryAvailable(out var missing))
+        if (!IsCoreBinaryAvailable(proxyMode, out var missing))
         {
             LogReceived?.Invoke(missing, LogLevel.Error);
             return (false, missing);
@@ -98,15 +112,30 @@ public sealed class SingBoxCoreManager : IDisposable
         {
             await Task.Run(KillStaleSingBoxProcesses);
             // Allow Windows Wintun adapter handle to release completely before recreating GloryTUN
-            await Task.Delay(250);
+            if (proxyMode == WindowsProxyMode.Tun)
+            {
+                await Task.Delay(250);
+            }
 
-            _clashPort = 19090 + Random.Shared.Next(0, 400);
-            _mixedPort = 10808;
+            // Detect physical NIC IPv4 DNS & pre-resolve server hostname WHILE TUN/SystemProxy are DOWN
+            var physicalDnsIp = await Task.Run(DetectPhysicalDnsServerIp);
+            var resolvedServerIp = await PreResolveServerIpv4Async(node.Host);
+            LogReceived?.Invoke(
+                $"Bootstrap DNS={physicalDnsIp}, Server={(resolvedServerIp ?? node.Host)}:{node.Port}, Mode={proxyMode}",
+                LogLevel.Info
+            );
+
+            _clashPort = FindFreeLoopbackPort(19090);
+            _mixedPort = FindFreeLoopbackPort(10828);
             _clashSecret = Guid.NewGuid().ToString("N");
+            _activeProxyMode = proxyMode;
             _lastObservedProxyUpload = -1;
             _lastObservedProxyDownload = -1;
             _lastCoreError = null;
             _intentionalStop = false;
+
+            var configPath = Path.Combine(_runtimeDir, "active_config.json");
+            var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
 
             var configJson = SingBoxConfigBuilder.BuildJson(
                 node: node,
@@ -117,16 +146,38 @@ public sealed class SingBoxCoreManager : IDisposable
                 discordVoiceBoost: discordVoiceBoost,
                 clashApiPort: _clashPort,
                 clashApiSecret: _clashSecret,
-                mixedProxyPort: _mixedPort
+                mixedProxyPort: _mixedPort,
+                proxyMode: proxyMode,
+                physicalDnsIp: physicalDnsIp,
+                resolvedServerIp: resolvedServerIp,
+                useRuleSets: true
             );
-
-            var configPath = Path.Combine(_runtimeDir, "active_config.json");
             await File.WriteAllTextAsync(configPath, configJson);
 
-            var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
-
-            // Pre-flight config check so invalid server params produce an exact error log
+            // Pre-flight config check — auto-fallback to built-in Iran suffixes if .srs rule-sets fail
             var (checkOk, checkErr) = await RunConfigCheckAsync(singBoxExe, configPath);
+            if (!checkOk && bypassIran)
+            {
+                LogReceived?.Invoke($"Config check failed with rule-sets ({checkErr}); retrying with built-in Iran rules...", LogLevel.Warn);
+                configJson = SingBoxConfigBuilder.BuildJson(
+                    node: node,
+                    coreDir: _coreDir,
+                    bypassIran: bypassIran,
+                    splitMode: splitMode,
+                    selectedProcesses: splitProcesses,
+                    discordVoiceBoost: discordVoiceBoost,
+                    clashApiPort: _clashPort,
+                    clashApiSecret: _clashSecret,
+                    mixedProxyPort: _mixedPort,
+                    proxyMode: proxyMode,
+                    physicalDnsIp: physicalDnsIp,
+                    resolvedServerIp: resolvedServerIp,
+                    useRuleSets: false
+                );
+                await File.WriteAllTextAsync(configPath, configJson);
+                (checkOk, checkErr) = await RunConfigCheckAsync(singBoxExe, configPath);
+            }
+
             if (!checkOk)
             {
                 LogReceived?.Invoke($"Config validation failed: {checkErr}", LogLevel.Error);
@@ -159,7 +210,7 @@ public sealed class SingBoxCoreManager : IDisposable
                     var isWarn = line.Contains("WARN", StringComparison.OrdinalIgnoreCase);
                     if (isErr || (isWarn && _lastCoreError == null))
                     {
-                        _lastCoreError = line.Length > 200 ? line[^200..] : line;
+                        _lastCoreError = line.Length > 220 ? line[^220..] : line;
                     }
                     var lvl = isErr
                         ? LogLevel.Error
@@ -172,6 +223,7 @@ public sealed class SingBoxCoreManager : IDisposable
             proc.Exited += (_, _) =>
             {
                 if (_intentionalStop) return;
+                _systemProxy.Disable();
                 int exitCode = -1;
                 try { exitCode = proc.ExitCode; } catch { }
                 CoreExited?.Invoke(exitCode == 0 ? null : $"هسته VPN با کد {exitCode} متوقف شد.");
@@ -191,27 +243,44 @@ public sealed class SingBoxCoreManager : IDisposable
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
 
-            // Wait up to 4.5s for Clash API to confirm Wintun TUN booted cleanly
-            for (var i = 0; i < 18; i++)
+            // Wait up to 5s for Clash API or Mixed inbound listener to confirm clean boot
+            var ready = false;
+            for (var i = 0; i < 20; i++)
             {
                 if (!IsRunning)
                 {
-                    return (false, "هسته VPN بلافاصله بسته شد. بخش لاگ را بررسی کنید.");
+                    var errDetail = !string.IsNullOrWhiteSpace(_lastCoreError)
+                        ? $"هسته VPN بسته شد: {_lastCoreError}"
+                        : "هسته VPN بلافاصله بسته شد. بخش لاگ را بررسی کنید.";
+                    return (false, errDetail);
                 }
-                if (await ProbeClashApiAsync())
+                if (await ProbeClashApiAsync() || await ProbeMixedPortAsync())
                 {
-                    LogReceived?.Invoke($"TUN active -> {node.Remark} [{node.Protocol}] (Split={splitMode}, BypassIran={bypassIran})", LogLevel.Success);
-                    return (true, null);
+                    ready = true;
+                    break;
                 }
                 await Task.Delay(250);
             }
 
             if (!IsRunning)
             {
-                return (false, "هسته VPN هنگام راه‌اندازی متوقف شد.");
+                return (false, _lastCoreError ?? "هسته VPN هنگام راه‌اندازی متوقف شد.");
             }
 
-            LogReceived?.Invoke($"TUN active -> {node.Remark} [{node.Protocol}]", LogLevel.Success);
+            if (proxyMode == WindowsProxyMode.SystemProxy)
+            {
+                if (!_systemProxy.Enable(_mixedPort, out var spErr))
+                {
+                    await StopAsync();
+                    return (false, $"فعال‌سازی System Proxy ناموفق بود: {spErr}");
+                }
+                LogReceived?.Invoke($"System Proxy enabled on 127.0.0.1:{_mixedPort} -> {node.Remark} [{node.Protocol}] (BypassIran={bypassIran})", LogLevel.Success);
+            }
+            else
+            {
+                LogReceived?.Invoke($"TUN active (mixed=127.0.0.1:{_mixedPort}, ready={ready}) -> {node.Remark} [{node.Protocol}] (Split={splitMode}, BypassIran={bypassIran})", LogLevel.Success);
+            }
+
             return (true, null);
         }
         catch (Exception ex)
@@ -238,6 +307,8 @@ public sealed class SingBoxCoreManager : IDisposable
     private void StopSyncInternal()
     {
         _intentionalStop = true;
+        _systemProxy.Disable();
+
         Process? toKill;
         lock (_procLock)
         {
@@ -268,8 +339,8 @@ public sealed class SingBoxCoreManager : IDisposable
     }
 
     /// <summary>
-    /// Measures real end-to-end HTTP delay through the active proxy outbound (`127.0.0.1:10808`).
-    /// Tries both HTTP and SOCKS5 on the mixed inbound and returns the exact failure reason if unreachable.
+    /// Measures real end-to-end HTTP delay through the active proxy outbound (`127.0.0.1:{_mixedPort}`).
+    /// Tests lightweight HTTP 204 first, then HTTPS 204, with automatic SOCKS5 fallback.
     /// </summary>
     public async Task<(int DelayMs, string? Error)> TestRealTunnelDelayAsync(CancellationToken ct = default)
     {
@@ -282,9 +353,9 @@ public sealed class SingBoxCoreManager : IDisposable
         };
         var testUrls = new[]
         {
+            "http://cp.cloudflare.com/generate_204",
             "https://www.gstatic.com/generate_204",
-            "https://cp.cloudflare.com/generate_204",
-            "http://cp.cloudflare.com/generate_204"
+            "https://cp.cloudflare.com/generate_204"
         };
 
         string? lastError = null;
@@ -295,11 +366,13 @@ public sealed class SingBoxCoreManager : IDisposable
                 if (!IsRunning || ct.IsCancellationRequested) return (-1, "Cancelled");
                 foreach (var proxyUrl in proxyUrls)
                 {
-                    using var handler = new HttpClientHandler
+                    using var handler = new SocketsHttpHandler
                     {
                         Proxy = new WebProxy(proxyUrl),
                         UseProxy = true,
-                        AllowAutoRedirect = false
+                        AllowAutoRedirect = false,
+                        ConnectTimeout = TimeSpan.FromSeconds(4),
+                        PooledConnectionLifetime = TimeSpan.Zero
                     };
                     using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
 
@@ -308,7 +381,7 @@ public sealed class SingBoxCoreManager : IDisposable
                         try
                         {
                             var sw = Stopwatch.StartNew();
-                            using var resp = await client.GetAsync(url, ct).ConfigureAwait(false);
+                            using var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                             sw.Stop();
                             var code = (int)resp.StatusCode;
                             if (code is >= 200 and < 400)
@@ -324,13 +397,13 @@ public sealed class SingBoxCoreManager : IDisposable
                         catch (Exception ex)
                         {
                             var detail = ex.InnerException?.Message ?? ex.Message;
-                            lastError = $"{detail}";
+                            lastError = detail;
                         }
                     }
                 }
                 if (attempt == 0)
                 {
-                    await Task.Delay(700, ct).ConfigureAwait(false);
+                    await Task.Delay(600, ct).ConfigureAwait(false);
                 }
             }
         }
@@ -386,6 +459,116 @@ public sealed class SingBoxCoreManager : IDisposable
         }
     }
 
+    private static string DetectPhysicalDnsServerIp()
+    {
+        try
+        {
+            var candidates = new List<(int Priority, string Ip)>();
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+
+                var name = (nic.Name + " " + nic.Description).ToLowerInvariant();
+                if (name.Contains("glorytun") || name.Contains("wintun") || name.Contains("tap-") ||
+                    name.Contains("wireguard") || name.Contains("vethernet") || name.Contains("wsl") ||
+                    name.Contains("hyper-v") || name.Contains("vmware") || name.Contains("virtualbox") ||
+                    name.Contains("zerotier") || name.Contains("tailscale") || name.Contains("bluetooth"))
+                {
+                    continue;
+                }
+
+                var props = nic.GetIPProperties();
+                var hasGateway = props.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                    !g.Address.Equals(IPAddress.Any));
+
+                foreach (var dns in props.DnsAddresses)
+                {
+                    if (dns.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (IPAddress.IsLoopback(dns) || dns.Equals(IPAddress.Any)) continue;
+                    var ipStr = dns.ToString();
+                    if (ipStr.StartsWith("198.18.", StringComparison.Ordinal) || ipStr.StartsWith("169.254.", StringComparison.Ordinal))
+                        continue;
+
+                    var priority = hasGateway ? 0 : 1;
+                    candidates.Add((priority, ipStr));
+                }
+            }
+
+            var best = candidates.OrderBy(c => c.Priority).FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(best.Ip))
+            {
+                return best.Ip;
+            }
+        }
+        catch { }
+
+        return "223.5.5.5";
+    }
+
+    private static async Task<string?> PreResolveServerIpv4Async(string host)
+    {
+        var cleaned = (host ?? string.Empty).Trim().Trim('[', ']');
+        if (string.IsNullOrWhiteSpace(cleaned)) return null;
+        if (IPAddress.TryParse(cleaned, out _)) return null; // Already an IP literal
+
+        try
+        {
+            using var cts = new CancellationTokenSource(2500);
+            var addrs = await Dns.GetHostAddressesAsync(cleaned, AddressFamily.InterNetwork, cts.Token).ConfigureAwait(false);
+            foreach (var addr in addrs)
+            {
+                if (addr.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr))
+                {
+                    var str = addr.ToString();
+                    // Reject known Iranian ISP DNS-poisoned censor sinkhole range (10.10.34.x)
+                    if (str.StartsWith("10.10.34.", StringComparison.Ordinal)) continue;
+                    return str;
+                }
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    private static int FindFreeLoopbackPort(int preferred)
+    {
+        for (var offset = 0; offset < 25; offset++)
+        {
+            var candidate = preferred + offset;
+            if (IsLoopbackPortFree(candidate)) return candidate;
+        }
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+            return port;
+        }
+        catch
+        {
+            return preferred;
+        }
+    }
+
+    private static bool IsLoopbackPortFree(int port)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static async Task<(bool Ok, string Error)> RunConfigCheckAsync(string singBoxExe, string configPath)
     {
         try
@@ -419,6 +602,21 @@ public sealed class SingBoxCoreManager : IDisposable
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _clashSecret);
             using var resp = await _clashHttp.SendAsync(req);
             return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<bool> ProbeMixedPortAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(300);
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, _mixedPort, cts.Token).ConfigureAwait(false);
+            return true;
         }
         catch
         {

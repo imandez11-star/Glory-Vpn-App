@@ -63,13 +63,25 @@ public static class ProxyLinkParser
     {
         try
         {
-            if (!Uri.TryCreate(uriStr, UriKind.Absolute, out var uri)) return null;
+            var hashIdx = uriStr.IndexOf('#');
+            var coreUri = hashIdx >= 0 ? uriStr[..hashIdx] : uriStr;
+            var rawFragment = hashIdx >= 0 ? uriStr[(hashIdx + 1)..] : string.Empty;
+
+            if (!Uri.TryCreate(coreUri, UriKind.Absolute, out var uri)) return null;
             var host = uri.Host.Trim('[', ']');
             if (string.IsNullOrWhiteSpace(host)) return null;
             var port = uri.Port > 0 ? uri.Port : 443;
-            var fragment = string.IsNullOrWhiteSpace(uri.Fragment)
-                ? string.Empty
-                : Uri.UnescapeDataString(uri.Fragment.TrimStart('#')).Trim();
+            string fragment;
+            try
+            {
+                fragment = string.IsNullOrWhiteSpace(rawFragment)
+                    ? string.Empty
+                    : Uri.UnescapeDataString(rawFragment).Trim();
+            }
+            catch
+            {
+                fragment = rawFragment.Trim();
+            }
             var remark = string.IsNullOrWhiteSpace(fragment) ? $"{host}:{port}" : fragment;
 
             var qs = ParseQuery(uri.Query);

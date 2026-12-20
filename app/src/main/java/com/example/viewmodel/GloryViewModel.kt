@@ -88,7 +88,10 @@ data class GloryUiState(
     val logs: List<AppLogEntry> = emptyList(),
     val appVersionText: String = "2.0.0",
     val presenceStatus: PresenceStatus? = null,
+    val currentDeviceId: String = "",
     val deviceLimitBlocked: Boolean = false,
+    val showDevicesDialog: Boolean = false,
+    val kickingDeviceId: String? = null,
     val pendingUpdate: AppUpdateInfo? = null,
     val isCheckingUpdates: Boolean = false,
     val isDownloadingUpdate: Boolean = false,
@@ -177,6 +180,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        _uiState.update { it.copy(currentDeviceId = stableDeviceId) }
         appendLog("APP", "Glory VPN initialized (${_uiState.value.appVersionText})", LogLevel.INFO)
         observeTunnelService()
         bootstrapSession()
@@ -941,7 +945,9 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
                     loginLinkInput = "",
                     bannerMessage = null,
                     presenceStatus = null,
-                    deviceLimitBlocked = false
+                    deviceLimitBlocked = false,
+                    showDevicesDialog = false,
+                    kickingDeviceId = null
                 )
             }
         }
@@ -1304,6 +1310,57 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openManageDevicesDialog() {
+        _uiState.update { it.copy(showDevicesDialog = true) }
+        reportPresenceAsync(
+            action = "online",
+            vpnConnected = _uiState.value.connectionState is ConnectionState.Connected,
+            force = true
+        )
+    }
+
+    fun kickActiveDevice(targetDeviceId: String) {
+        val sub = _uiState.value.subscription ?: return
+        if (targetDeviceId.isBlank() || targetDeviceId == stableDeviceId) return
+        if (_uiState.value.kickingDeviceId != null) return
+
+        val strings = stringsFor(_uiState.value.language)
+        viewModelScope.launch {
+            _uiState.update { it.copy(kickingDeviceId = targetDeviceId) }
+            val res = repository.reportPresence(
+                panelOrigin = sub.panelOrigin,
+                token = sub.token,
+                action = "kick",
+                deviceId = stableDeviceId,
+                deviceName = deviceDisplayName,
+                appVersion = localVersionName,
+                vpnConnected = _uiState.value.connectionState is ConnectionState.Connected,
+                targetDeviceId = targetDeviceId
+            )
+            if (res == null || res.endpointNotEnabled) {
+                appendLog("LIMIT", "Kick device request failed or unsupported", LogLevel.WARN)
+                _uiState.update {
+                    it.copy(
+                        kickingDeviceId = null,
+                        bannerMessage = strings.kickNotSupportedToast,
+                        isBannerError = true
+                    )
+                }
+                return@launch
+            }
+            appendLog("LIMIT", "Kicked device $targetDeviceId (online: ${res.onlineCount}/${res.maxDevices})", LogLevel.SUCCESS)
+            _uiState.update { cur ->
+                cur.copy(
+                    kickingDeviceId = null,
+                    presenceStatus = res,
+                    deviceLimitBlocked = if (cur.deviceLimitBlocked) !res.allowed else false,
+                    bannerMessage = strings.deviceKickedToast,
+                    isBannerError = false
+                )
+            }
+        }
+    }
+
     fun retryAfterDeviceLimit() {
         _uiState.update { it.copy(deviceLimitBlocked = false) }
         reportPresenceAsync(
@@ -1314,7 +1371,7 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissDeviceLimitDialog() {
-        _uiState.update { it.copy(deviceLimitBlocked = false) }
+        _uiState.update { it.copy(deviceLimitBlocked = false, showDevicesDialog = false) }
     }
 
     fun checkServerMeta(manual: Boolean = false) {
@@ -1334,6 +1391,19 @@ class GloryViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (meta.endpointNotEnabled) {
                 metaEndpointBackoffUntilMs = System.currentTimeMillis() + 15 * 60_000L
+            }
+            if (!meta.supportUrl.isNullOrBlank() || !meta.renewUrl.isNullOrBlank()) {
+                val mergedSupport = meta.supportUrl ?: _uiState.value.subscription?.supportUrl
+                val mergedRenew = meta.renewUrl ?: _uiState.value.subscription?.renewUrl
+                preferencesStore.saveSupportRenewUrls(mergedSupport, mergedRenew)
+                _uiState.update { cur ->
+                    cur.copy(
+                        subscription = cur.subscription?.copy(
+                            supportUrl = mergedSupport,
+                            renewUrl = mergedRenew
+                        )
+                    )
+                }
             }
             val hasNewUpdate = applyServerMeta(meta.update, meta.announcement)
             if (manual) {

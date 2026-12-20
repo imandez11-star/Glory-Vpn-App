@@ -57,6 +57,8 @@ data class ServerAnnouncementInfo(
 data class AppMetaResult(
     val update: AppUpdateInfo? = null,
     val announcement: ServerAnnouncementInfo? = null,
+    val supportUrl: String? = null,
+    val renewUrl: String? = null,
     val endpointNotEnabled: Boolean = false,
     val errorMessage: String? = null
 )
@@ -189,6 +191,36 @@ object GloryServerExtras {
             actionUrl = safeActionUrl,
             notify = obj.optBoolean("notify", true)
         )
+    }
+
+    fun parseSupportUrl(root: JSONObject?): String? = parseSafeUrlField(
+        root,
+        listOf("supportUrl", "support_url", "telegramUrl", "telegram_url", "supportLink", "support")
+    )
+
+    fun parseRenewUrl(root: JSONObject?): String? = parseSafeUrlField(
+        root,
+        listOf("renewUrl", "renew_url", "buyUrl", "buy_url", "shopUrl", "subscribeUrl", "renewLink", "renew")
+    )
+
+    private fun parseSafeUrlField(root: JSONObject?, keys: List<String>): String? {
+        if (root == null) return null
+        val dataObj = root.optJSONObject("data")
+        val containers = listOfNotNull(
+            root,
+            dataObj,
+            root.optJSONObject("links"),
+            dataObj?.optJSONObject("links")
+        )
+        for (obj in containers) {
+            for (key in keys) {
+                val raw = obj.optString(key, "").trim()
+                if (raw.isNotBlank() && !raw.equals("null", ignoreCase = true) && isSafeHttpsPublicUrl(raw)) {
+                    return raw
+                }
+            }
+        }
+        return null
     }
 
     fun parsePresenceResponse(root: JSONObject): PresenceStatus {

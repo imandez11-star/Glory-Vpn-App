@@ -51,6 +51,8 @@ public partial class MainWindow : Window
     private int _onlineCount;
     private int _maxDevices;
     private string _clientIp = string.Empty;
+    private PresenceResult? _lastPresenceResult;
+    private string? _kickingDeviceId;
     private AppUpdateInfo? _pendingUpdate;
     private ServerAnnouncementInfo? _activeAnnouncement;
     private CancellationTokenSource? _updateDownloadCts;
@@ -65,6 +67,7 @@ public partial class MainWindow : Window
         _store = new GloryStateStore();
         _api = new GloryCloudflareClient();
         _core = new SingBoxCoreManager(_store.DataDirectory);
+        _core.CleanupStaleSystemProxyOnStartup();
         _state = _store.Load();
 
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
@@ -95,6 +98,7 @@ public partial class MainWindow : Window
         App.ApplyTheme(_state.IsDark);
         ApplyLanguageStrings();
         SyncSettingsTogglesToUi();
+        UpdateProxyModeButtons();
         SetupSystemTray();
 
         AppendLog("APP", $"Glory VPN Windows {_appVersion} ({portableTag}) initialized", LogLevel.Info);
@@ -281,6 +285,7 @@ public partial class MainWindow : Window
 
         _onlineCount = res.OnlineCount;
         _maxDevices = res.MaxDevices > 0 ? res.MaxDevices : sub.MaxDevices;
+        _lastPresenceResult = res;
         if (!string.IsNullOrWhiteSpace(res.ClientIp)) _clientIp = res.ClientIp;
         UpdatePresenceBadge();
 
@@ -294,13 +299,16 @@ public partial class MainWindow : Window
             }
             if (forceShowLimitModal)
             {
-                ShowDeviceLimitModal(res);
+                ShowDeviceLimitModal(res, isBlockedMode: true);
             }
             return false;
         }
 
         _isDeviceLimitBlocked = false;
-        DeviceLimitModalOverlay.Visibility = Visibility.Collapsed;
+        if (DeviceLimitModalOverlay.Visibility == Visibility.Visible && action != "kick")
+        {
+            DeviceLimitModalOverlay.Visibility = Visibility.Collapsed;
+        }
         return true;
     }
 
@@ -360,35 +368,165 @@ public partial class MainWindow : Window
         {
             DrawerPresenceText.Visibility = Visibility.Collapsed;
         }
+
+        DrawerManageDevicesBtn.Visibility = (_onlineCount > 0 || _maxDevices > 0 || (_lastPresenceResult?.ActiveDevices.Count ?? 0) > 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
-    private void ShowDeviceLimitModal(PresenceResult res)
+    private void ShowDeviceLimitModal(PresenceResult res, bool isBlockedMode)
     {
         var fa = _state.IsPersian;
-        DeviceLimitTitle.Text = fa ? "⛔ محدودیت تعداد کاربر همزمان" : "⛔ Concurrent Device Limit Reached";
-        DeviceLimitReason.Text = !string.IsNullOrWhiteSpace(res.Reason)
-            ? res.Reason
+        DeviceLimitTitle.Text = isBlockedMode
+            ? (fa ? "⛔ محدودیت تعداد کاربر همزمان" : "⛔ Concurrent Device Limit Reached")
+            : (fa ? "📱 دستگاه‌های آنلاین اشتراک" : "📱 Active Subscription Devices");
+        DeviceLimitReason.Text = isBlockedMode
+            ? (!string.IsNullOrWhiteSpace(res.Reason)
+                ? res.Reason
+                : (fa
+                    ? $"حداکثر تعداد دستگاه همزمان ({res.OnlineCount}/{res.MaxDevices}) پر شده است. می‌توانید یکی از دستگاه‌های زیر را قطع کنید."
+                    : $"Maximum concurrent devices ({res.OnlineCount}/{res.MaxDevices}) reached. You can disconnect another device below."))
             : (fa
-                ? $"حداکثر تعداد دستگاه همزمان ({res.OnlineCount}/{res.MaxDevices}) پر شده است. لطفاً در دستگاه دیگر برنامه را ببندید."
-                : $"Maximum concurrent devices ({res.OnlineCount}/{res.MaxDevices}) reached. Close Glory VPN on another device first.");
+                ? "می‌توانید دستگاه‌های فعال روی این اشتراک را مشاهده کرده و در صورت نیاز اتصال دستگاه دیگر را قطع کنید."
+                : "View active devices on this subscription and disconnect another device if needed.");
 
-        if (res.ActiveDevices.Count > 0)
+        var decorated = res.ActiveDevices.Select(d => new ActiveDeviceInfo
         {
-            var sb = new StringBuilder();
-            foreach (var d in res.ActiveDevices)
-            {
-                sb.AppendLine($"• {d.DeviceName} ({d.Platform}) — IP: {d.Ip}");
-            }
-            DeviceLimitListText.Text = sb.ToString().TrimEnd();
+            DeviceId = d.DeviceId,
+            DeviceName = string.IsNullOrWhiteSpace(d.DeviceName) ? "Device" : d.DeviceName,
+            Platform = d.Platform,
+            Ip = d.Ip,
+            LastSeenMs = d.LastSeenMs,
+            IsCurrentDevice = !string.IsNullOrWhiteSpace(d.DeviceId) &&
+                              string.Equals(d.DeviceId, _state.DeviceId, StringComparison.OrdinalIgnoreCase),
+            IsKicking = !string.IsNullOrWhiteSpace(_kickingDeviceId) &&
+                        string.Equals(d.DeviceId, _kickingDeviceId, StringComparison.OrdinalIgnoreCase),
+            KickLabel = string.Equals(d.DeviceId, _kickingDeviceId, StringComparison.OrdinalIgnoreCase)
+                ? (fa ? "در حال قطع..." : "Kicking...")
+                : (fa ? "قطع اتصال" : "Kick"),
+            CurrentBadgeLabel = fa ? "این دستگاه" : "This Device"
+        }).ToList();
+
+        DeviceLimitItemsControl.ItemsSource = decorated;
+        if (decorated.Count > 0)
+        {
+            DeviceLimitEmptyText.Visibility = Visibility.Collapsed;
         }
         else
         {
-            DeviceLimitListText.Text = !string.IsNullOrWhiteSpace(res.ClientIp)
+            DeviceLimitEmptyText.Text = !string.IsNullOrWhiteSpace(res.ClientIp)
                 ? $"IP: {res.ClientIp}"
-                : (fa ? "دستگاه دیگری در حال استفاده از این اشتراک است." : "Another device is currently active on this account.");
+                : (fa ? "اطلاعات جزئی دستگاهی ثبت نشده است." : "No active device details reported yet.");
+            DeviceLimitEmptyText.Visibility = Visibility.Visible;
         }
 
         DeviceLimitModalOverlay.Visibility = Visibility.Visible;
+    }
+
+    private async void OpenManageDevices_Click(object sender, RoutedEventArgs e)
+    {
+        DrawerOverlay.Visibility = Visibility.Collapsed;
+        var res = _lastPresenceResult;
+        if (res != null)
+        {
+            ShowDeviceLimitModal(res, isBlockedMode: _isDeviceLimitBlocked);
+        }
+        var sub = _state.Subscription;
+        if (sub == null) return;
+        var fresh = await _api.ReportPresenceAsync(
+            panelOrigin: sub.PanelOrigin,
+            token: sub.Token,
+            action: "online",
+            deviceId: _state.DeviceId,
+            deviceName: Environment.MachineName,
+            appVersion: _appVersion,
+            vpnConnected: _isConnected
+        );
+        if (fresh.IsOk)
+        {
+            _lastPresenceResult = fresh;
+            _onlineCount = fresh.OnlineCount;
+            _maxDevices = fresh.MaxDevices > 0 ? fresh.MaxDevices : sub.MaxDevices;
+            if (!string.IsNullOrWhiteSpace(fresh.ClientIp)) _clientIp = fresh.ClientIp;
+            _isDeviceLimitBlocked = !fresh.Allowed;
+            UpdatePresenceBadge();
+            ShowDeviceLimitModal(fresh, isBlockedMode: !fresh.Allowed);
+        }
+    }
+
+    private async void KickDevice_Click(object sender, RoutedEventArgs e)
+    {
+        var sub = _state.Subscription;
+        if (sub == null || sender is not FrameworkElement { Tag: string targetId } || string.IsNullOrWhiteSpace(targetId))
+            return;
+
+        _kickingDeviceId = targetId;
+        if (_lastPresenceResult != null)
+        {
+            ShowDeviceLimitModal(_lastPresenceResult, isBlockedMode: _isDeviceLimitBlocked);
+        }
+
+        try
+        {
+            var res = await _api.ReportPresenceAsync(
+                panelOrigin: sub.PanelOrigin,
+                token: sub.Token,
+                action: "kick",
+                deviceId: _state.DeviceId,
+                deviceName: Environment.MachineName,
+                appVersion: _appVersion,
+                vpnConnected: _isConnected,
+                targetDeviceId: targetId
+            );
+
+            _kickingDeviceId = null;
+
+            if (res.EndpointNotEnabled)
+            {
+                ShowBanner(_state.IsPersian
+                    ? "این قابلیت هنوز در پنل فعال نشده است."
+                    : "Device kick is not enabled on the panel yet.", isError: true);
+                return;
+            }
+
+            if (res.IsOk)
+            {
+                _lastPresenceResult = res;
+                _onlineCount = res.OnlineCount;
+                _maxDevices = res.MaxDevices > 0 ? res.MaxDevices : sub.MaxDevices;
+                _isDeviceLimitBlocked = !res.Allowed;
+                UpdatePresenceBadge();
+
+                if (res.Allowed)
+                {
+                    AppendLog("PRESENCE", $"Kicked device {targetId}; slot is now free.", LogLevel.Success);
+                    ShowBanner(_state.IsPersian
+                        ? "دستگاه انتخابی با موفقیت قطع شد؛ اکنون می‌توانید متصل شوید."
+                        : "Selected device disconnected; you can connect now.", isError: false);
+                    if (res.ActiveDevices.Count <= 1)
+                    {
+                        DeviceLimitModalOverlay.Visibility = Visibility.Collapsed;
+                    }
+                    else
+                    {
+                        ShowDeviceLimitModal(res, isBlockedMode: false);
+                    }
+                }
+                else
+                {
+                    ShowDeviceLimitModal(res, isBlockedMode: true);
+                }
+            }
+            else if (_lastPresenceResult != null)
+            {
+                ShowDeviceLimitModal(_lastPresenceResult, isBlockedMode: _isDeviceLimitBlocked);
+            }
+        }
+        catch (Exception ex)
+        {
+            _kickingDeviceId = null;
+            AppendLog("PRESENCE", $"Kick failed: {ex.Message}", LogLevel.Warn);
+        }
     }
 
     private void DismissDeviceLimit_Click(object sender, RoutedEventArgs e) =>
@@ -415,11 +553,27 @@ public partial class MainWindow : Window
         AppUpdateInfo? update = embeddedUpdate;
         ServerAnnouncementInfo? announcement = embeddedAnnouncement;
 
-        if (update == null || announcement == null)
+        if (update == null || announcement == null || string.IsNullOrWhiteSpace(sub.SupportUrl) || string.IsNullOrWhiteSpace(sub.RenewUrl))
         {
             var meta = await _api.FetchAppMetaAsync(sub.PanelOrigin, sub.Token, _appVersion);
             update ??= meta.Update;
             announcement ??= meta.Announcement;
+            var changedLinks = false;
+            if (!string.IsNullOrWhiteSpace(meta.SupportUrl) && string.IsNullOrWhiteSpace(sub.SupportUrl))
+            {
+                sub.SupportUrl = meta.SupportUrl;
+                changedLinks = true;
+            }
+            if (!string.IsNullOrWhiteSpace(meta.RenewUrl) && string.IsNullOrWhiteSpace(sub.RenewUrl))
+            {
+                sub.RenewUrl = meta.RenewUrl;
+                changedLinks = true;
+            }
+            if (changedLinks)
+            {
+                _store.Save(_state);
+                UpdateSubscriptionWidgets();
+            }
         }
 
         if (update != null && IsNewerVersion(update.Version, _appVersion))
@@ -848,7 +1002,8 @@ public partial class MainWindow : Window
                 bypassIran: _state.BypassIran,
                 splitMode: _state.SplitMode,
                 splitProcesses: _state.SplitProcesses,
-                discordVoiceBoost: _state.DiscordVoiceBoost
+                discordVoiceBoost: _state.DiscordVoiceBoost,
+                proxyMode: _state.ProxyMode
             );
 
             _isConnecting = false;
@@ -1459,6 +1614,75 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void SetProxyModeTun_Click(object sender, RoutedEventArgs e) =>
+        await SetProxyModeAsync(WindowsProxyMode.Tun);
+
+    private async void SetProxyModeSys_Click(object sender, RoutedEventArgs e) =>
+        await SetProxyModeAsync(WindowsProxyMode.SystemProxy);
+
+    private async Task SetProxyModeAsync(WindowsProxyMode mode)
+    {
+        if (_state.ProxyMode == mode) return;
+        _state.ProxyMode = mode;
+        _store.Save(_state);
+        UpdateProxyModeButtons();
+        AppendLog("MODE", $"Connection mode switched to {mode}", LogLevel.Info);
+
+        if (_isConnected && GetSelectedServer() is { } current)
+        {
+            await ConnectToServerAsync(current);
+        }
+        else
+        {
+            UpdateConnectionUi();
+        }
+    }
+
+    private void UpdateProxyModeButtons()
+    {
+        try
+        {
+            var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+            var elevated = (System.Windows.Media.Brush)FindResource("ElevatedBrush");
+            var white = System.Windows.Media.Brushes.White;
+            var primary = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush");
+
+            void StyleBtn(System.Windows.Controls.Button btn, bool active)
+            {
+                btn.Background = active ? accent : elevated;
+                btn.Foreground = active ? white : primary;
+            }
+
+            var isTun = _state.ProxyMode == WindowsProxyMode.Tun;
+            StyleBtn(ProxyModeTunBtn, isTun);
+            StyleBtn(ProxyModeSysBtn, !isTun);
+            StyleBtn(SettingsProxyModeTunBtn, isTun);
+            StyleBtn(SettingsProxyModeSysBtn, !isTun);
+        }
+        catch { }
+    }
+
+    private void OpenRenewUrl_Click(object sender, RoutedEventArgs e)
+    {
+        DrawerOverlay.Visibility = Visibility.Collapsed;
+        var sub = _state.Subscription;
+        var url = !string.IsNullOrWhiteSpace(sub?.RenewUrl) ? sub!.RenewUrl : sub?.SupportUrl;
+        if (GloryCloudflareClient.IsSafeHttpsPublicUrl(url))
+        {
+            try { Process.Start(new ProcessStartInfo(url!) { UseShellExecute = true }); } catch { }
+        }
+    }
+
+    private void OpenSupportUrl_Click(object sender, RoutedEventArgs e)
+    {
+        DrawerOverlay.Visibility = Visibility.Collapsed;
+        var url = _state.Subscription?.SupportUrl;
+        if (GloryCloudflareClient.IsSafeHttpsPublicUrl(url))
+        {
+            try { Process.Start(new ProcessStartInfo(url!) { UseShellExecute = true }); } catch { }
+        }
+    }
+
     private void ToggleTheme_Click(object sender, RoutedEventArgs e)
     {
         _state.IsDark = !_state.IsDark;
@@ -1466,6 +1690,7 @@ public partial class MainWindow : Window
         App.ApplyTheme(_state.IsDark);
         SyncSettingsTogglesToUi();
         UpdateSplitModeButtons();
+        UpdateProxyModeButtons();
         UpdateConnectionUi();
     }
 
@@ -1654,14 +1879,34 @@ public partial class MainWindow : Window
         var quotaStr = GloryJalaliCalendar.FormatQuotaRatio(effectiveUsed, sub.TotalBytes, sub.IsUnlimitedQuota, fa);
         HomeQuotaValue.Text = quotaStr;
         DrawerQuotaText.Text = fa ? $"حجم: {quotaStr}" : $"Quota: {quotaStr}";
+        var quotaPct = 0.0;
         if (sub.IsUnlimitedQuota)
         {
             HomeQuotaProgress.Value = 0;
         }
         else
         {
-            var pct = sub.TotalBytes > 0 ? Math.Clamp(effectiveUsed * 100.0 / sub.TotalBytes, 0, 100) : 0;
-            HomeQuotaProgress.Value = pct;
+            quotaPct = sub.TotalBytes > 0 ? Math.Clamp(effectiveUsed * 100.0 / sub.TotalBytes, 0, 100) : 0;
+            HomeQuotaProgress.Value = quotaPct;
+        }
+
+        var hasRenew = GloryCloudflareClient.IsSafeHttpsPublicUrl(sub.RenewUrl);
+        var hasSupport = GloryCloudflareClient.IsSafeHttpsPublicUrl(sub.SupportUrl);
+        DrawerRenewBtn.Visibility = hasRenew ? Visibility.Visible : Visibility.Collapsed;
+        DrawerSupportBtn.Visibility = hasSupport ? Visibility.Visible : Visibility.Collapsed;
+
+        var lowQuota = !sub.IsUnlimitedQuota && quotaPct >= 80.0;
+        var lowDays = sub.DaysLeft is >= 0 and <= 3 && (sub.ExpireAtMs > 0 || sub.DaysLeft < 999);
+        if ((lowQuota || lowDays) && (hasRenew || hasSupport))
+        {
+            HomeRenewBannerText.Text = lowQuota
+                ? (fa ? "حجم اشتراک شما کمتر از ۲۰٪ مانده است" : "Less than 20% of your data quota remains")
+                : (fa ? "زمان اشتراک شما رو به اتمام است" : "Your subscription expires soon");
+            HomeRenewBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            HomeRenewBanner.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -1694,8 +1939,11 @@ public partial class MainWindow : Window
         }
         else if (_isConnected)
         {
-            ConnStateTitle.Text = fa ? "متصل و ایمن (TUN)" : "Connected & Protected (TUN)";
-            TitleStatusText.Text = fa ? "متصل" : "Connected";
+            var modeTag = _core.ActiveProxyMode == WindowsProxyMode.SystemProxy
+                ? (fa ? "پروکسی سیستم" : "System Proxy")
+                : "TUN";
+            ConnStateTitle.Text = fa ? $"متصل و ایمن ({modeTag})" : $"Connected & Protected ({modeTag})";
+            TitleStatusText.Text = fa ? $"متصل ({modeTag})" : $"Connected ({modeTag})";
             TitleStatusText.Foreground = emerald;
             SetPowerButtonVisual(emerald, fa ? "قطع" : "Stop");
             SetTrayTooltipSafe($"Glory VPN - Connected ({selected?.Remark ?? "Active"})");
@@ -1745,8 +1993,21 @@ public partial class MainWindow : Window
         ServersHeaderTitle.Text = fa ? "سرورهای اشتراک" : "Subscription Servers";
         PingAllBtn.Content = fa ? "⚡ تست پینگ همه" : "⚡ Ping All";
 
+        ProxyModeTunBtn.Content = fa ? "🛡 حالت TUN" : "🛡 TUN Mode";
+        ProxyModeSysBtn.Content = fa ? "🌐 پروکسی سیستم" : "🌐 System Proxy";
+        SettingsProxyModeTitle.Text = fa ? "حالت اتصال ویندوز (TUN / System Proxy)" : "Windows Connection Mode (TUN / System Proxy)";
+        SettingsProxyModeDesc.Text = fa
+            ? "حالت TUN تمام دستگاه و Discord Voice را پوشش می‌دهد؛ حالت System Proxy بدون نیاز به درایور Wintun برای مرورگرها و تلگرام عالی است."
+            : "TUN routes all apps & Discord Voice; System Proxy works without Wintun driver for browsers & Telegram.";
+        SettingsProxyModeTunBtn.Content = fa ? "🛡 حالت TUN (کل سیستم)" : "🛡 TUN Mode (Full Device)";
+        SettingsProxyModeSysBtn.Content = fa ? "🌐 حالت System Proxy" : "🌐 System Proxy Mode";
+        HomeRenewBtn.Content = fa ? "تمدید اشتراک" : "Renew Plan";
+
         NavHomeBtn.Content = fa ? "🏠  صفحه اصلی" : "🏠  Dashboard";
         NavSettingsBtn.Content = fa ? "⚙  تنظیمات" : "⚙  Settings";
+        DrawerManageDevicesBtn.Content = fa ? "📱  مدیریت دستگاه‌های آنلاین" : "📱  Manage Active Devices";
+        DrawerRenewBtn.Content = fa ? "⚡  تمدید اشتراک" : "⚡  Renew Subscription";
+        DrawerSupportBtn.Content = fa ? "💬  پشتیبانی مستقیم" : "💬  Direct Support";
         SettingsPageTitle.Text = fa ? "تنظیمات" : "Settings";
         SettingsPageSubtitle.Text = fa
             ? "مدیریت مسیریابی، ابزارها، ظاهر و بروزرسانی برنامه"

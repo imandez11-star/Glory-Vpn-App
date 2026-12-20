@@ -11,6 +11,12 @@ public enum SplitTunnelMode
     BypassSelected = 2
 }
 
+public enum WindowsProxyMode
+{
+    Tun = 0,
+    SystemProxy = 1
+}
+
 public enum LogLevel
 {
     Info,
@@ -38,6 +44,8 @@ public class SubscriptionInfo
     public double TotalGB { get; set; }
     public long UsedBytes { get; set; }
     public int MaxDevices { get; set; }
+    public string SupportUrl { get; set; } = string.Empty;
+    public string RenewUrl { get; set; } = string.Empty;
 
     [JsonIgnore]
     public bool IsUnlimitedQuota => TotalGB <= 0.0 || TotalGB >= 9999.0;
@@ -53,6 +61,38 @@ public class ActiveDeviceInfo
     public string Platform { get; set; } = string.Empty;
     public string Ip { get; set; } = string.Empty;
     public long LastSeenMs { get; set; }
+
+    [JsonIgnore]
+    public bool IsCurrentDevice { get; set; }
+
+    [JsonIgnore]
+    public bool IsKicking { get; set; }
+
+    [JsonIgnore]
+    public string KickLabel { get; set; } = "قطع اتصال";
+
+    [JsonIgnore]
+    public string CurrentBadgeLabel { get; set; } = "این دستگاه";
+
+    [JsonIgnore]
+    public string MetaLine => string.IsNullOrWhiteSpace(Ip)
+        ? Platform.ToUpperInvariant()
+        : $"{Platform.ToUpperInvariant()}  •  {Ip}";
+
+    [JsonIgnore]
+    public System.Windows.Visibility KickButtonVisibility =>
+        IsCurrentDevice || string.IsNullOrWhiteSpace(DeviceId)
+            ? System.Windows.Visibility.Collapsed
+            : System.Windows.Visibility.Visible;
+
+    [JsonIgnore]
+    public System.Windows.Visibility CurrentBadgeVisibility =>
+        IsCurrentDevice
+            ? System.Windows.Visibility.Visible
+            : System.Windows.Visibility.Collapsed;
+
+    [JsonIgnore]
+    public bool CanKick => !IsCurrentDevice && !IsKicking && !string.IsNullOrWhiteSpace(DeviceId);
 }
 
 public class PresenceResult
@@ -249,6 +289,7 @@ public class PersistedState
     public bool IsDark { get; set; } = true;
     public bool AutoBestServer { get; set; } = true;
     public bool BypassIran { get; set; } = true;
+    public WindowsProxyMode ProxyMode { get; set; } = WindowsProxyMode.Tun;
     public bool LaunchOnStartup { get; set; } = false;
     public SplitTunnelMode SplitMode { get; set; } = SplitTunnelMode.Off;
     public bool DiscordVoiceBoost { get; set; } = true;

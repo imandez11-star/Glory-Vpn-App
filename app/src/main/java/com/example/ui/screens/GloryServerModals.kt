@@ -3,12 +3,14 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -279,11 +283,17 @@ fun GloryAnnouncementDialog(
 @Composable
 fun GloryDeviceLimitDialog(
     presence: PresenceStatus,
+    isLimitBlocked: Boolean,
+    currentDeviceId: String,
+    kickingDeviceId: String?,
+    onKickDevice: (String) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val strings = LocalGloryStrings.current
     val palette = LocalGloryColors.current
+    val accentTint = if (isLimitBlocked) palette.crimson else palette.accent
+    val pillBg = if (isLimitBlocked) palette.crimsonContainer else palette.accentContainer
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -294,15 +304,15 @@ fun GloryDeviceLimitDialog(
             Icon(
                 imageVector = Icons.Rounded.Devices,
                 contentDescription = null,
-                tint = palette.crimson,
+                tint = accentTint,
                 modifier = Modifier.size(30.dp)
             )
         },
         title = {
             Text(
-                text = strings.deviceLimitTitle,
+                text = if (isLimitBlocked) strings.deviceLimitTitle else strings.activeDevicesDialogTitle,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = palette.crimson
+                color = accentTint
             )
         },
         text = {
@@ -313,14 +323,18 @@ fun GloryDeviceLimitDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = presence.reason ?: strings.deviceLimitDefaultReason,
+                    text = if (isLimitBlocked) {
+                        presence.reason ?: strings.deviceLimitDefaultReason
+                    } else {
+                        strings.activeDevicesDialogDesc
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textPrimary
                 )
-                if (presence.maxDevices > 0) {
+                if (presence.maxDevices > 0 || presence.onlineCount > 0) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = palette.crimsonContainer
+                        color = pillBg
                     ) {
                         Row(
                             modifier = Modifier
@@ -332,13 +346,17 @@ fun GloryDeviceLimitDialog(
                             Text(
                                 text = strings.onlineDevicesLabel,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = palette.crimson
+                                color = accentTint
                             )
                             Text(
-                                text = "${presence.onlineCount} / ${presence.maxDevices}",
+                                text = if (presence.maxDevices > 0) {
+                                    "\u2066${presence.onlineCount} / ${presence.maxDevices}\u2069"
+                                } else {
+                                    "\u2066${presence.onlineCount}\u2069"
+                                },
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                color = palette.crimson
+                                color = accentTint
                             )
                         }
                     }
@@ -350,10 +368,15 @@ fun GloryDeviceLimitDialog(
                         color = palette.textMuted
                     )
                     presence.activeDevices.forEach { dev ->
+                        val isSelf = currentDeviceId.isNotBlank() && dev.deviceId == currentDeviceId
+                        val isKickingThis = kickingDeviceId != null && kickingDeviceId == dev.deviceId
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = palette.elevated,
-                            border = BorderStroke(1.dp, palette.border)
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelf) palette.emerald.copy(alpha = 0.45f) else palette.border
+                            )
                         ) {
                             Row(
                                 modifier = Modifier
@@ -362,7 +385,10 @@ fun GloryDeviceLimitDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
                                         text = dev.deviceName,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -370,19 +396,63 @@ fun GloryDeviceLimitDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val metaLine = buildString {
+                                        append(dev.platform.uppercase())
+                                        if (dev.ip.isNotBlank()) {
+                                            append(" • ")
+                                            append(dev.ip)
+                                        }
+                                    }
                                     Text(
-                                        text = dev.platform.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textMuted
-                                    )
-                                }
-                                if (dev.ip.isNotBlank()) {
-                                    Text(
-                                        text = dev.ip,
+                                        text = "\u2066$metaLine\u2069",
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 11.sp,
-                                        color = palette.accent
+                                        color = palette.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (isSelf) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = palette.emeraldContainer
+                                    ) {
+                                        Text(
+                                            text = strings.currentDeviceBadge,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.emerald,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                } else if (dev.deviceId.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onKickDevice(dev.deviceId) },
+                                        enabled = kickingDeviceId == null,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("kick_device_${dev.deviceId}"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, palette.crimson.copy(alpha = 0.55f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = palette.crimsonContainer.copy(alpha = 0.45f),
+                                            contentColor = palette.crimson
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        if (isKickingThis) {
+                                            CircularProgressIndicator(
+                                                color = palette.crimson,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = strings.kickDeviceAction,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -399,12 +469,18 @@ fun GloryDeviceLimitDialog(
                     contentColor = palette.onAccent
                 )
             ) {
-                Text(strings.retryAction)
+                Text(if (isLimitBlocked) strings.retryAction else strings.refreshAction)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancelAction, color = palette.textMuted)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("device_limit_dismiss_button")
+            ) {
+                Text(
+                    text = if (isLimitBlocked) strings.cancelAction else strings.closeAction,
+                    color = palette.textMuted
+                )
             }
         }
     )

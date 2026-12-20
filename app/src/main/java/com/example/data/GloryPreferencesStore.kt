@@ -44,6 +44,8 @@ class GloryPreferencesStore(private val context: Context) {
         val PINNED_SERVER_KEYS = stringSetPreferencesKey("pinned_server_keys")
         val SEEN_ANNOUNCEMENT_IDS = stringSetPreferencesKey("seen_announcement_ids")
         val MAX_DEVICES = intPreferencesKey("saved_max_devices")
+        val SUPPORT_URL = stringPreferencesKey("saved_support_url")
+        val RENEW_URL = stringPreferencesKey("saved_renew_url")
         val PENDING_TRAFFIC_TX = longPreferencesKey("pending_traffic_tx_bytes")
         val PENDING_TRAFFIC_RX = longPreferencesKey("pending_traffic_rx_bytes")
         val SPLIT_ENABLED = booleanPreferencesKey("split_tunnel_enabled")
@@ -70,6 +72,8 @@ class GloryPreferencesStore(private val context: Context) {
                 token = token,
                 brandName = prefs[Keys.BRAND_NAME] ?: "GLORY VPN",
                 maxDevices = prefs[Keys.MAX_DEVICES] ?: 0,
+                supportUrl = prefs[Keys.SUPPORT_URL]?.takeIf { it.isNotBlank() },
+                renewUrl = prefs[Keys.RENEW_URL]?.takeIf { it.isNotBlank() },
                 lastSyncedAt = prefs[Keys.LAST_SYNCED_AT] ?: System.currentTimeMillis()
             )
         } else {
@@ -131,10 +135,31 @@ class GloryPreferencesStore(private val context: Context) {
             }
             prefs[Keys.BRAND_NAME] = subscription.brandName
             prefs[Keys.MAX_DEVICES] = subscription.maxDevices
+            if (!subscription.supportUrl.isNullOrBlank()) {
+                prefs[Keys.SUPPORT_URL] = subscription.supportUrl
+            } else {
+                prefs.remove(Keys.SUPPORT_URL)
+            }
+            if (!subscription.renewUrl.isNullOrBlank()) {
+                prefs[Keys.RENEW_URL] = subscription.renewUrl
+            } else {
+                prefs.remove(Keys.RENEW_URL)
+            }
             prefs[Keys.LAST_SYNCED_AT] = subscription.lastSyncedAt
             prefs[Keys.RAW_NODES_PAYLOAD] = rawNodesPayload
             if (selectedServerId != null) {
                 prefs[Keys.SELECTED_SERVER_ID] = selectedServerId
+            }
+        }
+    }
+
+    suspend fun saveSupportRenewUrls(supportUrl: String?, renewUrl: String?) {
+        context.gloryDataStore.edit { prefs ->
+            if (!supportUrl.isNullOrBlank()) {
+                prefs[Keys.SUPPORT_URL] = supportUrl
+            }
+            if (!renewUrl.isNullOrBlank()) {
+                prefs[Keys.RENEW_URL] = renewUrl
             }
         }
     }
@@ -217,6 +242,8 @@ class GloryPreferencesStore(private val context: Context) {
             prefs.remove(Keys.EXPIRE_AT)
             prefs.remove(Keys.BRAND_NAME)
             prefs.remove(Keys.MAX_DEVICES)
+            prefs.remove(Keys.SUPPORT_URL)
+            prefs.remove(Keys.RENEW_URL)
             prefs.remove(Keys.LAST_SYNCED_AT)
             prefs.remove(Keys.RAW_NODES_PAYLOAD)
             prefs.remove(Keys.SELECTED_SERVER_ID)

@@ -94,6 +94,8 @@ data class SubscriptionInfo(
     val token: String,
     val brandName: String = "GLORY VPN",
     val maxDevices: Int = 0,
+    val supportUrl: String? = null,
+    val renewUrl: String? = null,
     val lastSyncedAt: Long = System.currentTimeMillis()
 ) {
     val totalBytes: Long

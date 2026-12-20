@@ -192,6 +192,8 @@ class GloryRepository {
                 token = parts.token,
                 brandName = brandName,
                 maxDevices = maxDevices,
+                supportUrl = GloryServerExtras.parseSupportUrl(rawCheckJson),
+                renewUrl = GloryServerExtras.parseRenewUrl(rawCheckJson),
                 lastSyncedAt = System.currentTimeMillis()
             )
 
@@ -291,7 +293,8 @@ class GloryRepository {
         deviceId: String,
         deviceName: String,
         appVersion: String,
-        vpnConnected: Boolean
+        vpnConnected: Boolean,
+        targetDeviceId: String? = null
     ): PresenceStatus? = withContext(Dispatchers.IO) {
         val url = "$panelOrigin/api/app/presence/$token"
         val payload = JSONObject().apply {
@@ -301,6 +304,9 @@ class GloryRepository {
             put("platform", "android")
             put("appVersion", appVersion)
             put("vpnConnected", vpnConnected)
+            if (!targetDeviceId.isNullOrBlank()) {
+                put("targetDeviceId", targetDeviceId)
+            }
             put("ts", System.currentTimeMillis())
         }.toString()
 
@@ -432,7 +438,9 @@ class GloryRepository {
                 } ?: return@withContext AppMetaResult()
                 AppMetaResult(
                     update = GloryServerExtras.parseAppUpdate(json),
-                    announcement = GloryServerExtras.parseAnnouncement(json)
+                    announcement = GloryServerExtras.parseAnnouncement(json),
+                    supportUrl = GloryServerExtras.parseSupportUrl(json),
+                    renewUrl = GloryServerExtras.parseRenewUrl(json)
                 )
             }
         } catch (e: Exception) {

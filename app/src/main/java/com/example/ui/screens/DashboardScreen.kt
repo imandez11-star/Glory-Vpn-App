@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -122,6 +123,8 @@ fun DashboardScreen(
     onToggleTheme: () -> Unit,
     onNavigate: (DashboardDestination) -> Unit,
     onCheckUpdates: () -> Unit,
+    onOpenManageDevices: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onCopySubLink: (String) -> Unit,
     onDismissBanner: () -> Unit,
     onLogoutConfirmed: () -> Unit
@@ -156,6 +159,14 @@ fun DashboardScreen(
                 onOpenSettings = {
                     scope.launch { drawerState.close() }
                     onNavigate(DashboardDestination.SETTINGS)
+                },
+                onOpenManageDevices = {
+                    scope.launch { drawerState.close() }
+                    onOpenManageDevices()
+                },
+                onOpenExternalUrl = { url ->
+                    scope.launch { drawerState.close() }
+                    onOpenExternalUrl(url)
                 },
                 onRequestLogout = {
                     scope.launch { drawerState.close() }
@@ -203,6 +214,64 @@ fun DashboardScreen(
                             effectiveUsedBytes = uiState.effectiveUsedBytes,
                             totalGB = subscription.totalGB
                         )
+                    }
+
+                    // 1c. Renew Subscription CTA Banner (when quota >= 80% or daysLeft <= 3 and link exists)
+                    val renewTargetUrl = subscription.renewUrl?.takeIf { it.isNotBlank() }
+                        ?: subscription.supportUrl?.takeIf { it.isNotBlank() }
+                    val lowQuota = !subscription.isUnlimitedQuota &&
+                        subscription.totalBytes > 0L &&
+                        (uiState.effectiveUsedBytes.toDouble() / subscription.totalBytes.toDouble()) >= 0.80
+                    val lowDays = !subscription.isUnlimitedTime && subscription.daysLeft in 0..3
+                    if (renewTargetUrl != null && (lowQuota || lowDays)) {
+                        item(key = "renew_cta_card") {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dashboard_renew_banner"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.amberContainer,
+                                border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.55f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Autorenew,
+                                        contentDescription = null,
+                                        tint = palette.amber,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = if (lowQuota) strings.lowQuotaRenewBanner else strings.lowDaysRenewBanner,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = { onOpenExternalUrl(renewTargetUrl) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dashboard_renew_button"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.amber,
+                                            contentColor = Color.Black
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = strings.renewSubscriptionAction,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // 2. Transient Status/Error Banner

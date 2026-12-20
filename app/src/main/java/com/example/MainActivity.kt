@@ -190,6 +190,8 @@ class MainActivity : ComponentActivity() {
                                         onToggleTheme = viewModel::toggleThemeMode,
                                         onNavigate = viewModel::navigateTo,
                                         onCheckUpdates = { viewModel.checkServerMeta(manual = true) },
+                                        onOpenManageDevices = viewModel::openManageDevicesDialog,
+                                        onOpenExternalUrl = openSafeExternalUrl,
                                         onCopySubLink = { msg -> viewModel.showTransientBanner(msg, isError = false) },
                                         onDismissBanner = viewModel::dismissBanner,
                                         onLogoutConfirmed = viewModel::logout
@@ -265,11 +267,15 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Concurrent Device Limit Exceeded Modal
+                // Concurrent Device Limit / Manage Online Devices Modal
                 val presence = uiState.presenceStatus
-                if (uiState.deviceLimitBlocked && presence != null) {
+                if ((uiState.deviceLimitBlocked || uiState.showDevicesDialog) && presence != null) {
                     GloryDeviceLimitDialog(
                         presence = presence,
+                        isLimitBlocked = uiState.deviceLimitBlocked,
+                        currentDeviceId = uiState.currentDeviceId,
+                        kickingDeviceId = uiState.kickingDeviceId,
+                        onKickDevice = viewModel::kickActiveDevice,
                         onRetry = viewModel::retryAfterDeviceLimit,
                         onDismiss = viewModel::dismissDeviceLimitDialog
                     )

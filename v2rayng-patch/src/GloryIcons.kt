@@ -373,5 +373,31 @@ object GloryIcons {
             }
         }
     }
+
+    val Support: ImageVector by lazy {
+        icon("Support") {
+            path(stroke = strokeFill, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(4f, 12f)
+                arcTo(8f, 8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20f, 12f)
+                moveTo(4f, 12f); lineTo(4f, 16f); lineTo(7f, 16f); lineTo(7f, 12f); close()
+                moveTo(17f, 12f); lineTo(20f, 12f); lineTo(20f, 16f); lineTo(17f, 16f); close()
+                moveTo(20f, 16f); quadTo(20f, 20f, 14f, 20f); lineTo(12f, 20f)
+            }
+        }
+    }
+
+    val Renew: ImageVector by lazy {
+        icon("Renew") {
+            path(stroke = strokeFill, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(5f, 12f)
+                arcTo(7f, 7f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17.5f, 7.5f)
+                moveTo(17.5f, 4f); lineTo(17.5f, 7.5f); lineTo(14f, 7.5f)
+                moveTo(19f, 12f)
+                arcTo(7f, 7f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.5f, 16.5f)
+                moveTo(6.5f, 20f); lineTo(6.5f, 16.5f); lineTo(10f, 16.5f)
+            }
+        }
+    }
 }
+
 

@@ -60,6 +60,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -107,6 +108,8 @@ fun GloryProductionDrawer(
     presence: GloryPresenceResult?,
     onCopySubLink: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenManageDevices: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onRequestLogout: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
@@ -313,6 +316,42 @@ fun GloryProductionDrawer(
                         }
                     }
                 }
+            }
+
+            // Manage Active Devices
+            val maxDevItem = presence?.maxDevices?.takeIf { it > 0 } ?: sub.maxDevices
+            val onlineCntItem = presence?.onlineCount ?: 0
+            if (maxDevItem > 0 || onlineCntItem > 0 || presence?.activeDevices?.isNotEmpty() == true) {
+                ProdDrawerItem(
+                    icon = GloryIcons.Devices,
+                    iconTint = if (presence?.allowed == false) palette.crimson else palette.accent,
+                    title = if (isPersian) "مدیریت دستگاه‌های متصل" else "Manage Active Devices",
+                    badgeText = GloryJalali.formatDeviceRatio(onlineCntItem, maxDevItem, isPersian),
+                    badgeColor = if (presence?.allowed == false) palette.crimson else palette.accent,
+                    badgeBg = if (presence?.allowed == false) palette.crimsonContainer else palette.accentContainer,
+                    onClick = onOpenManageDevices
+                )
+            }
+
+            // Renew Subscription & Direct Support (when provided by panel)
+            val renewUrl = sub.renewUrl?.takeIf { it.isNotBlank() }
+            if (renewUrl != null) {
+                ProdDrawerItem(
+                    icon = GloryIcons.Renew,
+                    iconTint = palette.amber,
+                    title = if (isPersian) "تمدید اشتراک" else "Renew Subscription",
+                    titleColor = palette.amber,
+                    onClick = { onOpenExternalUrl(renewUrl) }
+                )
+            }
+            val supportUrl = sub.supportUrl?.takeIf { it.isNotBlank() }
+            if (supportUrl != null) {
+                ProdDrawerItem(
+                    icon = GloryIcons.Support,
+                    iconTint = palette.emerald,
+                    title = if (isPersian) "پشتیبانی مستقیم" else "Direct Support",
+                    onClick = { onOpenExternalUrl(supportUrl) }
+                )
             }
 
             // Single consolidated Settings entry
@@ -1621,10 +1660,17 @@ fun GloryProductionAnnouncementDialog(
 fun GloryProductionDeviceLimitDialog(
     isPersian: Boolean,
     presence: GloryPresenceResult,
+    isLimitBlocked: Boolean,
+    currentDeviceId: String,
+    kickingDeviceId: String?,
+    onKickDevice: (String) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
+    val accentTint = if (isLimitBlocked) palette.crimson else palette.accent
+    val pillBg = if (isLimitBlocked) palette.crimsonContainer else palette.accentContainer
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.card,
@@ -1634,15 +1680,19 @@ fun GloryProductionDeviceLimitDialog(
             Icon(
                 imageVector = GloryIcons.Devices,
                 contentDescription = null,
-                tint = palette.crimson,
+                tint = accentTint,
                 modifier = Modifier.size(28.dp)
             )
         },
         title = {
             Text(
-                text = if (isPersian) "محدودیت تعداد کاربر همزمان" else "Concurrent Device Limit",
+                text = if (isLimitBlocked) {
+                    if (isPersian) "محدودیت تعداد کاربر همزمان" else "Concurrent Device Limit"
+                } else {
+                    if (isPersian) "دستگاه‌های آنلاین اشتراک" else "Active Online Devices"
+                },
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = palette.crimson
+                color = accentTint
             )
         },
         text = {
@@ -1653,16 +1703,24 @@ fun GloryProductionDeviceLimitDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = presence.reason ?: if (isPersian) {
-                        "تعداد دستگاه‌های فعال روی این اشتراک به حداکثر مجاز رسیده است. ابتدا یکی از دستگاه‌های دیگر را ببندید و دوباره تلاش کنید."
+                    text = if (isLimitBlocked) {
+                        presence.reason ?: if (isPersian) {
+                            "تعداد دستگاه‌های فعال روی این اشتراک به حداکثر مجاز رسیده است. می‌توانید یکی از دستگاه‌های دیگر را قطع اتصال کنید و دوباره تلاش نمایید."
+                        } else {
+                            "Maximum concurrent devices are currently online on this subscription. Kick another device or close it and retry."
+                        }
                     } else {
-                        "Maximum concurrent devices are currently online on this subscription. Close another device and retry."
+                        if (isPersian) {
+                            "می‌توانید دستگاه‌های آنلاین روی اشتراک خود را مشاهده یا اتصال دستگاه‌های دیگر را قطع کنید."
+                        } else {
+                            "View online devices on your subscription or disconnect another device remotely."
+                        }
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textPrimary
                 )
-                if (presence.maxDevices > 0) {
-                    Surface(shape = RoundedCornerShape(10.dp), color = palette.crimsonContainer) {
+                if (presence.maxDevices > 0 || presence.onlineCount > 0) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = pillBg) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1671,13 +1729,17 @@ fun GloryProductionDeviceLimitDialog(
                             Text(
                                 text = if (isPersian) "دستگاه‌های آنلاین" else "Online Devices",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = palette.crimson
+                                color = accentTint
                             )
                             Text(
-                                text = "${presence.onlineCount} / ${presence.maxDevices}",
+                                text = if (presence.maxDevices > 0) {
+                                    "\u2066${presence.onlineCount} / ${presence.maxDevices}\u2069"
+                                } else {
+                                    "\u2066${presence.onlineCount}\u2069"
+                                },
                                 fontFamily = GloryMonoFont,
                                 fontWeight = FontWeight.Bold,
-                                color = palette.crimson
+                                color = accentTint
                             )
                         }
                     }
@@ -1689,17 +1751,25 @@ fun GloryProductionDeviceLimitDialog(
                         color = palette.textMuted
                     )
                     presence.activeDevices.forEach { dev ->
+                        val isSelf = currentDeviceId.isNotBlank() && dev.deviceId == currentDeviceId
+                        val isKickingThis = kickingDeviceId != null && kickingDeviceId == dev.deviceId
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = palette.elevated,
-                            border = BorderStroke(1.dp, palette.border)
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelf) palette.emerald.copy(alpha = 0.45f) else palette.border
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
                                         text = dev.deviceName,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -1707,19 +1777,61 @@ fun GloryProductionDeviceLimitDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val metaLine = buildString {
+                                        append(dev.platform.uppercase(Locale.US))
+                                        if (dev.ip.isNotBlank()) {
+                                            append(" • ")
+                                            append(dev.ip)
+                                        }
+                                    }
                                     Text(
-                                        text = dev.platform.uppercase(Locale.US),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textMuted
-                                    )
-                                }
-                                if (dev.ip.isNotBlank()) {
-                                    Text(
-                                        text = dev.ip,
+                                        text = "\u2066$metaLine\u2069",
                                         fontFamily = GloryMonoFont,
                                         fontSize = 11.sp,
-                                        color = palette.accent
+                                        color = palette.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                if (isSelf) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = palette.emeraldContainer
+                                    ) {
+                                        Text(
+                                            text = if (isPersian) "این دستگاه" else "This Device",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = palette.emerald,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                } else if (dev.deviceId.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onKickDevice(dev.deviceId) },
+                                        enabled = kickingDeviceId == null,
+                                        modifier = Modifier.minimumInteractiveComponentSize(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, palette.crimson.copy(alpha = 0.55f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = palette.crimsonContainer.copy(alpha = 0.45f),
+                                            contentColor = palette.crimson
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        if (isKickingThis) {
+                                            CircularProgressIndicator(
+                                                color = palette.crimson,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (isPersian) "قطع اتصال" else "Kick",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1732,7 +1844,13 @@ fun GloryProductionDeviceLimitDialog(
                 onClick = onRetry,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
             ) {
-                Text(if (isPersian) "تلاش مجدد" else "Retry")
+                Text(
+                    if (isLimitBlocked) {
+                        if (isPersian) "تلاش مجدد" else "Retry"
+                    } else {
+                        if (isPersian) "بروزرسانی" else "Refresh"
+                    }
+                )
             }
         },
         dismissButton = {

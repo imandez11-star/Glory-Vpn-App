@@ -1,8 +1,10 @@
 package com.example
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import com.example.model.AppLanguage
 import com.example.model.AppLogEntry
 import com.example.model.AppThemeMode
@@ -89,6 +91,8 @@ class GloryScreensRenderTest {
                     onToggleTheme = {},
                     onNavigate = {},
                     onCheckUpdates = {},
+                    onOpenManageDevices = {},
+                    onOpenExternalUrl = {},
                     onCopySubLink = {},
                     onDismissBanner = {},
                     onLogoutConfirmed = {}
@@ -100,6 +104,85 @@ class GloryScreensRenderTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("drawer_subscriber_card").assertExists()
         composeRule.onNodeWithTag("drawer_settings").assertExists()
+    }
+
+    @Test
+    fun `dashboard shows renew banner on low quota and drawer shows renew and support links`() {
+        val base = sampleState(AppThemeMode.DARK, AppLanguage.FA)
+        val lowQuotaSub = base.subscription!!.copy(
+            totalGB = 10.0,
+            usedBytes = 9L * 1024 * 1024 * 1024,
+            renewUrl = "https://t.me/glory_renew_bot",
+            supportUrl = "https://t.me/glory_support",
+            maxDevices = 2
+        )
+        composeRule.setContent {
+            GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.DARK) {
+                DashboardScreen(
+                    uiState = base.copy(subscription = lowQuotaSub),
+                    onConnectClick = {},
+                    onDisconnectClick = {},
+                    onBestServerConnectClick = {},
+                    onSelectServer = {},
+                    onTogglePinServer = {},
+                    onToggleBypassIran = {},
+                    onTestAllPings = {},
+                    onTestSinglePing = {},
+                    onRefreshSubscription = {},
+                    onToggleLanguage = {},
+                    onToggleTheme = {},
+                    onNavigate = {},
+                    onCheckUpdates = {},
+                    onOpenManageDevices = {},
+                    onOpenExternalUrl = {},
+                    onCopySubLink = {},
+                    onDismissBanner = {},
+                    onLogoutConfirmed = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_renew_banner").assertExists()
+        composeRule.onNodeWithTag("dashboard_renew_button").assertExists()
+        composeRule.onNodeWithTag("open_drawer_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("drawer_manage_devices").assertExists()
+        composeRule.onNodeWithTag("drawer_renew_subscription").assertExists()
+        composeRule.onNodeWithTag("drawer_support").assertExists()
+    }
+
+    @Test
+    fun `device limit dialog renders kick button for other devices and badge for current device`() {
+        var kickedId: String? = null
+        val presence = com.example.util.PresenceStatus(
+            allowed = false,
+            status = "limit_exceeded",
+            maxDevices = 2,
+            onlineCount = 2,
+            activeDevices = listOf(
+                com.example.util.ActiveDeviceInfo("dev-self", "My Phone", "android", "1.2.3.4"),
+                com.example.util.ActiveDeviceInfo("dev-other", "Office PC", "windows", "5.6.7.8")
+            )
+        )
+        composeRule.setContent {
+            GloryVpnTheme(language = AppLanguage.FA, themeMode = AppThemeMode.DARK) {
+                com.example.ui.screens.GloryDeviceLimitDialog(
+                    presence = presence,
+                    isLimitBlocked = true,
+                    currentDeviceId = "dev-self",
+                    kickingDeviceId = null,
+                    onKickDevice = { kickedId = it },
+                    onRetry = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("kick_device_dev-other")
+            .assertExists()
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        org.junit.Assert.assertEquals("dev-other", kickedId)
     }
 
     @Test
@@ -151,6 +234,20 @@ class GloryScreensRenderTest {
         org.junit.Assert.assertTrue(
             com.example.util.GloryServerExtras.isNewerVersion("2.0.1", 0, "2.0.0", 0)
         )
+        val json = org.json.JSONObject(
+            """{"supportUrl":"https://t.me/glory_support","links":{"renew_url":"https://shop.example.com/renew"}}"""
+        )
+        org.junit.Assert.assertEquals(
+            "https://t.me/glory_support",
+            com.example.util.GloryServerExtras.parseSupportUrl(json)
+        )
+        org.junit.Assert.assertEquals(
+            "https://shop.example.com/renew",
+            com.example.util.GloryServerExtras.parseRenewUrl(json)
+        )
+        val unsafeJson = org.json.JSONObject("""{"supportUrl":"http://localhost/bad","renewUrl":"https://192.168.1.1/bad"}""")
+        org.junit.Assert.assertNull(com.example.util.GloryServerExtras.parseSupportUrl(unsafeJson))
+        org.junit.Assert.assertNull(com.example.util.GloryServerExtras.parseRenewUrl(unsafeJson))
     }
 
     @Test

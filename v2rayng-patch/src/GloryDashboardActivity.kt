@@ -163,6 +163,8 @@ class GloryDashboardActivity : ComponentActivity() {
     // Presence / Concurrent Device Limit + In-App Updater + One-Time Announcements
     private var presenceStatus by mutableStateOf<GloryPresenceResult?>(null)
     private var deviceLimitBlocked by mutableStateOf(false)
+    private var showDevicesDialog by mutableStateOf(false)
+    private var kickingDeviceId by mutableStateOf<String?>(null)
     private var pendingUpdate by mutableStateOf<GloryAppUpdate?>(null)
     private var isCheckingUpdates by mutableStateOf(false)
     private var isDownloadingUpdate by mutableStateOf(false)
@@ -502,6 +504,8 @@ class GloryDashboardActivity : ComponentActivity() {
                                 }
                             },
                             onOpenSettings = { currentScreen = GloryDashScreen.SETTINGS },
+                            onOpenManageDevices = { openManageDevicesDialog() },
+                            onOpenExternalUrl = { url -> openSafeExternalUrl(url) },
                             onToggleTheme = { isDark = GlorySessionPrefs.toggleDarkMode(this) },
                             onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) },
                             onRequestLogout = { showLogoutDialog = true },
@@ -666,17 +670,24 @@ class GloryDashboardActivity : ComponentActivity() {
                     )
                 }
 
-                // Concurrent Device Limit Exceeded Modal
+                // Concurrent Device Limit / Manage Active Devices Modal
                 val pres = presenceStatus
-                if (deviceLimitBlocked && pres != null) {
+                if ((deviceLimitBlocked || showDevicesDialog) && pres != null) {
                     GloryProductionDeviceLimitDialog(
                         isPersian = isPersian,
                         presence = pres,
+                        isLimitBlocked = deviceLimitBlocked,
+                        currentDeviceId = GlorySessionPrefs.getOrCreateDeviceId(this),
+                        kickingDeviceId = kickingDeviceId,
+                        onKickDevice = { targetId -> kickActiveDevice(targetId) },
                         onRetry = {
                             deviceLimitBlocked = false
                             reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
                         },
-                        onDismiss = { deviceLimitBlocked = false }
+                        onDismiss = {
+                            deviceLimitBlocked = false
+                            showDevicesDialog = false
+                        }
                     )
                 }
             }
@@ -1320,6 +1331,53 @@ class GloryDashboardActivity : ComponentActivity() {
         }
     }
 
+    private fun openManageDevicesDialog() {
+        showDevicesDialog = true
+        reportPresenceAsync(action = "online", vpnConnected = isConnected, force = true)
+    }
+
+    private fun kickActiveDevice(targetDeviceId: String) {
+        val activeSub = subInfo ?: return
+        val myDeviceId = GlorySessionPrefs.getOrCreateDeviceId(this)
+        if (targetDeviceId.isBlank() || targetDeviceId == myDeviceId || kickingDeviceId != null) return
+        kickingDeviceId = targetDeviceId
+        val devName = resolveDeviceName()
+        runBg {
+            val res = GloryCloudflareClient.reportPresence(
+                panelOrigin = activeSub.panelOrigin,
+                token = activeSub.token,
+                action = "kick",
+                deviceId = myDeviceId,
+                deviceName = devName,
+                appVersion = BuildConfig.VERSION_NAME,
+                vpnConnected = isConnected,
+                targetDeviceId = targetDeviceId
+            )
+            runUi {
+                kickingDeviceId = null
+                if (res == null || res.endpointNotEnabled) {
+                    Toast.makeText(
+                        this,
+                        if (isPersian) "امکان قطع اتصال از راه دور در نسخه فعلی پنل فعال نیست."
+                        else "Remote device kick is not enabled on the panel yet.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@runUi
+                }
+                presenceStatus = res
+                if (deviceLimitBlocked && res.allowed) {
+                    deviceLimitBlocked = false
+                }
+                GloryDiagnosticsLog.log("LIMIT", "Kicked device $targetDeviceId (online: ${res.onlineCount}/${res.maxDevices})", GloryLogLevel.SUCCESS)
+                Toast.makeText(
+                    this,
+                    if (isPersian) "اتصال دستگاه انتخاب‌شده با موفقیت قطع شد." else "Selected device has been disconnected.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     private fun checkServerMetaAsync(manual: Boolean) {
         val activeSub = subInfo ?: return
         val now = System.currentTimeMillis()
@@ -1335,6 +1393,17 @@ class GloryDashboardActivity : ComponentActivity() {
             )
             if (meta.endpointNotEnabled) {
                 metaEndpointBackoffUntilMs = System.currentTimeMillis() + 15L * 60_000L
+            }
+            if (!meta.supportUrl.isNullOrBlank() || !meta.renewUrl.isNullOrBlank()) {
+                val mergedSupport = meta.supportUrl ?: activeSub.supportUrl
+                val mergedRenew = meta.renewUrl ?: activeSub.renewUrl
+                GlorySessionPrefs.updateSupportRenewUrls(this, mergedSupport, mergedRenew)
+                runUi {
+                    subInfo = subInfo?.copy(
+                        supportUrl = mergedSupport,
+                        renewUrl = mergedRenew
+                    )
+                }
             }
             runUi {
                 val foundUpdate = applyServerMetaOnUi(meta.update, meta.announcement)
@@ -1495,6 +1564,8 @@ private fun GloryHomeScaffold(
     onOpenSplitTunneling: () -> Unit,
     onOpenCoreSettings: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenManageDevices: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
     onToggleTheme: () -> Unit,
     onToggleLanguage: () -> Unit,
     onRequestLogout: () -> Unit,
@@ -1531,6 +1602,14 @@ private fun GloryHomeScaffold(
                 onOpenSettings = {
                     scope.launch { drawerState.close() }
                     onOpenSettings()
+                },
+                onOpenManageDevices = {
+                    scope.launch { drawerState.close() }
+                    onOpenManageDevices()
+                },
+                onOpenExternalUrl = { url ->
+                    scope.launch { drawerState.close() }
+                    onOpenExternalUrl(url)
                 },
                 onRequestLogout = {
                     scope.launch { drawerState.close() }
@@ -1641,6 +1720,69 @@ private fun GloryHomeScaffold(
                             pendingTrafficBytes = pendingTrafficBytes,
                             onOpenDrawer = { scope.launch { drawerState.open() } }
                         )
+                    }
+
+                    // Renew Subscription CTA Banner (when quota >= 80% or daysLeft <= 3 and link exists)
+                    val renewTargetUrl = sub.renewUrl?.takeIf { it.isNotBlank() }
+                        ?: sub.supportUrl?.takeIf { it.isNotBlank() }
+                    val effectiveUsedForRenew = (sub.usedBytes + pendingTrafficBytes).coerceAtLeast(0L)
+                    val totalBytesForRenew = (sub.totalGB * 1_073_741_824.0).toLong().coerceAtLeast(0L)
+                    val lowQuota = !sub.isUnlimitedQuota &&
+                        totalBytesForRenew > 0L &&
+                        (effectiveUsedForRenew.toDouble() / totalBytesForRenew.toDouble()) >= 0.80
+                    val isUnlimitedTime = sub.expireAt <= 0L && sub.daysLeft >= 999
+                    val lowDays = !isUnlimitedTime && sub.daysLeft in 0..3
+                    if (renewTargetUrl != null && (lowQuota || lowDays)) {
+                        item(key = "renew_cta_banner") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.amberContainer,
+                                border = BorderStroke(1.dp, palette.amber.copy(alpha = 0.55f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = GloryIcons.Renew,
+                                        contentDescription = null,
+                                        tint = palette.amber,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = if (lowQuota) {
+                                            if (isPersian) "بیش از ۸۰٪ حجم اشتراک شما مصرف شده است. برای جلوگیری از قطعی تمدید کنید."
+                                            else "Over 80% of your data quota is used. Renew now to stay connected."
+                                        } else {
+                                            if (isPersian) "زمان اشتراک شما رو به اتمام است. همین حالا اشتراک خود را تمدید کنید."
+                                            else "Your subscription is expiring soon. Renew now to avoid interruption."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = { onOpenExternalUrl(renewTargetUrl) },
+                                        modifier = Modifier.minimumInteractiveComponentSize(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.amber,
+                                            contentColor = Color.Black
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isPersian) "تمدید اشتراک" else "Renew",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Core error banner (tappable -> opens Logs)
