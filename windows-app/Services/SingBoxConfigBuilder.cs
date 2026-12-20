@@ -115,14 +115,11 @@ public static class SingBoxConfigBuilder
     {
         var outbound = BuildProxyOutbound(node, resolvedServerIp);
         var isTunMode = proxyMode == WindowsProxyMode.Tun;
+        var hasDiscord = false;
+        var hasTelegram = false;
         var expandedProcs = isTunMode
-            ? ExpandProcessList(selectedProcesses, discordVoiceBoost, out var hasDiscord, out var hasTelegram)
+            ? ExpandProcessList(selectedProcesses, discordVoiceBoost, out hasDiscord, out hasTelegram)
             : new List<string>();
-        if (!isTunMode)
-        {
-            hasDiscord = false;
-            hasTelegram = false;
-        }
 
         var geositeIrPath = Path.Combine(coreDir, "geosite-ir.srs");
         var geoipIrPath = Path.Combine(coreDir, "geoip-ir.srs");
