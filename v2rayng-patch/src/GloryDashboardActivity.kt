@@ -1212,10 +1212,17 @@ class GloryDashboardActivity : ComponentActivity() {
                     }
                 }
                 is GloryCheckResult.Rejected -> {
-                    GlorySubscriptionBridge.clearAllGloryData(this)
+                    GlorySessionPrefs.saveLastLinkAndUrls(
+                        context = this,
+                        subUrl = sub.subUrl,
+                        renewUrl = res.renewUrl ?: sub.renewUrl,
+                        supportUrl = res.supportUrl ?: sub.supportUrl
+                    )
+                    val bestRenew = GlorySessionPrefs.getBestRenewUrl(this, res.renewUrl, res.supportUrl)
+                    GlorySubscriptionBridge.clearActiveSessionKeepLink(this)
                     runUi {
                         isRefreshing = false
-                        returnToLogin(res.reason)
+                        returnToLogin(res.reason, res.kind, bestRenew)
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
@@ -1514,11 +1521,21 @@ class GloryDashboardActivity : ComponentActivity() {
         Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
     }
 
-    private fun returnToLogin(reason: String?) {
+    private fun returnToLogin(
+        reason: String?,
+        failureKind: GloryCheckFailureKind = GloryCheckFailureKind.NONE,
+        renewUrl: String? = null
+    ) {
         val intent = Intent(this, GloryLoginActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
             if (!reason.isNullOrBlank()) {
                 putExtra(GloryLoginActivity.EXTRA_LOGOUT_REASON, reason)
+            }
+            if (failureKind != GloryCheckFailureKind.NONE) {
+                putExtra(GloryLoginActivity.EXTRA_FAILURE_KIND, failureKind.name)
+            }
+            if (!renewUrl.isNullOrBlank()) {
+                putExtra(GloryLoginActivity.EXTRA_RENEW_URL, renewUrl)
             }
         }
         startActivity(intent)

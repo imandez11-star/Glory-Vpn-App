@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -70,6 +71,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +103,8 @@ class GloryLoginActivity : ComponentActivity() {
     private var urlInput by mutableStateOf("")
     private var isVerifying by mutableStateOf(false)
     private var errorText by mutableStateOf<String?>(null)
+    private var failureKind by mutableStateOf(GloryCheckFailureKind.NONE)
+    private var renewUrl by mutableStateOf<String?>(null)
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -108,6 +112,8 @@ class GloryLoginActivity : ComponentActivity() {
         if (granted) {
             launchNativeQrScanner()
         } else {
+            failureKind = GloryCheckFailureKind.INVALID_LINK
+            renewUrl = null
             errorText = if (isPersian) {
                 "مجوز دوربین داده نشد. می‌توانید تصویر QR را از گالری انتخاب کنید."
             } else {
@@ -149,14 +155,28 @@ class GloryLoginActivity : ComponentActivity() {
         runBg { GlorySubscriptionBridge.ensureAssetsInitialized(this) }
 
         val reasonFromRedirect = intent.getStringExtra(EXTRA_LOGOUT_REASON)
+        val kindFromRedirect = intent.getStringExtra(EXTRA_FAILURE_KIND)
+            ?.let { runCatching { GloryCheckFailureKind.valueOf(it) }.getOrNull() }
+            ?: GloryCheckFailureKind.EXPIRED
+        val renewFromRedirect = intent.getStringExtra(EXTRA_RENEW_URL)
+        val savedLastLink = GlorySessionPrefs.getLastSubUrl(this)
+
         if (!reasonFromRedirect.isNullOrBlank()) {
             GloryDiagnosticsLog.log("AUTH", "Redirected to login: $reasonFromRedirect", GloryLogLevel.WARN)
+            if (!savedLastLink.isNullOrBlank()) {
+                urlInput = savedLastLink
+            }
+            failureKind = kindFromRedirect
+            renewUrl = GlorySessionPrefs.getBestRenewUrl(this, renewFromRedirect, null)
             errorText = reasonFromRedirect
         } else {
             val saved = GlorySessionPrefs.load(this)
             if (saved != null) {
                 urlInput = saved.subUrl
                 validateExistingSession(saved)
+            } else if (!savedLastLink.isNullOrBlank()) {
+                urlInput = savedLastLink
+                verifyFromInput()
             }
         }
 
@@ -168,10 +188,14 @@ class GloryLoginActivity : ComponentActivity() {
                     urlInput = urlInput,
                     isVerifying = isVerifying,
                     errorText = errorText,
+                    failureKind = failureKind,
+                    renewUrl = renewUrl,
                     versionText = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                     onUrlChanged = {
                         urlInput = it
                         errorText = null
+                        failureKind = GloryCheckFailureKind.NONE
+                        renewUrl = null
                     },
                     onToggleLanguage = {
                         isPersian = GlorySessionPrefs.toggleLanguage(this)
@@ -181,8 +205,20 @@ class GloryLoginActivity : ComponentActivity() {
                     },
                     onScanQrCamera = { requestQrCameraScan() },
                     onPickQrGallery = { openGalleryForQr() },
+                    onRenewClick = { openRenewUrl() },
+                    onRetryClick = { verifyFromInput() },
                     onSubmit = { verifyFromInput() }
                 )
+            }
+        }
+    }
+
+    private fun openRenewUrl() {
+        val target = GlorySessionPrefs.getBestRenewUrl(this, renewUrl, null)
+        if (!target.isNullOrBlank() && GloryCloudflareClient.isSafeHttpsPublicUrl(target)) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+            } catch (_: Throwable) {
             }
         }
     }
@@ -344,8 +380,13 @@ class GloryLoginActivity : ComponentActivity() {
     }
 
     private fun validateExistingSession(saved: GlorySubInfo) {
+        if (isVerifying) return
         isVerifying = true
+        errorText = null
+        failureKind = GloryCheckFailureKind.NONE
         val parts = GloryPanelParts(saved.panelOrigin, saved.token, saved.subUrl)
+        GlorySessionPrefs.saveLastLinkAndUrls(this, saved.subUrl, saved.renewUrl, saved.supportUrl)
+
         runBg {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
                 is GloryCheckResult.Ok -> {
@@ -358,23 +399,36 @@ class GloryLoginActivity : ComponentActivity() {
                     }
                 }
                 is GloryCheckResult.Rejected -> {
-                    GloryDiagnosticsLog.log("AUTH", "Session rejected: ${res.reason}", GloryLogLevel.ERROR)
-                    GlorySubscriptionBridge.clearAllGloryData(this)
+                    GloryDiagnosticsLog.log("AUTH", "Session rejected (${res.kind}): ${res.reason}", GloryLogLevel.ERROR)
+                    GlorySessionPrefs.saveLastLinkAndUrls(
+                        context = this,
+                        subUrl = saved.subUrl,
+                        renewUrl = res.renewUrl ?: saved.renewUrl,
+                        supportUrl = res.supportUrl ?: saved.supportUrl
+                    )
+                    val bestRenew = GlorySessionPrefs.getBestRenewUrl(this, res.renewUrl, res.supportUrl)
+                    // Keep saved link & renew URL intact so user never loses their link!
+                    GlorySubscriptionBridge.clearActiveSessionKeepLink(this)
                     runUi {
                         isVerifying = false
+                        urlInput = saved.subUrl
+                        failureKind = res.kind
+                        renewUrl = bestRenew
                         errorText = res.reason
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
-                    GloryDiagnosticsLog.log("AUTH", "Session check network error: ${res.detail}", GloryLogLevel.WARN)
-                    val expiredLocally = saved.expireAt > 0L && System.currentTimeMillis() > saved.expireAt
+                    // Strict online gate: NEVER enter dashboard offline; stay on Login with link intact!
+                    GloryDiagnosticsLog.log("AUTH", "Offline/network error blocked pre-entry: ${res.detail}", GloryLogLevel.WARN)
                     runUi {
                         isVerifying = false
-                        if (expiredLocally) {
-                            GlorySubscriptionBridge.clearAllGloryData(this)
-                            errorText = if (isPersian) "مهلت زمانی اشتراک شما به پایان رسیده است." else "Your subscription has expired."
+                        urlInput = saved.subUrl
+                        failureKind = GloryCheckFailureKind.OFFLINE
+                        renewUrl = null
+                        errorText = if (isPersian) {
+                            "برای بررسی وضعیت اشتراک و ورود به برنامه اتصال اینترنت الزامی است. پس از بررسی اینترنت، روی «تلاش مجدد» بزنید."
                         } else {
-                            openDashboard()
+                            "An active internet connection is required to verify your subscription before entering the app. Please check your connection and tap Retry."
                         }
                     }
                 }
@@ -386,11 +440,15 @@ class GloryLoginActivity : ComponentActivity() {
         if (isVerifying) return
         val raw = urlInput.trim()
         if (raw.isEmpty()) {
+            failureKind = GloryCheckFailureKind.INVALID_LINK
+            renewUrl = null
             errorText = if (isPersian) "لطفاً لینک اختصاصی اشتراک خود را وارد کنید." else "Please enter your subscription link."
             return
         }
         val parts = GloryCloudflareClient.parsePanelLink(raw)
         if (parts == null) {
+            failureKind = GloryCheckFailureKind.INVALID_LINK
+            renewUrl = null
             errorText = if (isPersian) {
                 "فقط لینک اختصاصی پنل کلادفلر (با https:// و مسیر /sub/ یا /info/) معتبر است."
             } else {
@@ -399,7 +457,12 @@ class GloryLoginActivity : ComponentActivity() {
             return
         }
 
+        // Persist the user's link immediately so it is never lost on offline/expiry errors
+        GlorySessionPrefs.saveLastLinkAndUrls(this, subUrl = parts.canonicalSubUrl)
+
         errorText = null
+        failureKind = GloryCheckFailureKind.NONE
+        renewUrl = null
         isVerifying = true
         runBg {
             when (val res = GloryCloudflareClient.verifySubscription(parts)) {
@@ -413,20 +476,34 @@ class GloryLoginActivity : ComponentActivity() {
                     }
                 }
                 is GloryCheckResult.Rejected -> {
-                    GloryDiagnosticsLog.log("AUTH", "Login rejected: ${res.reason}", GloryLogLevel.ERROR)
+                    GloryDiagnosticsLog.log("AUTH", "Login rejected (${res.kind}): ${res.reason}", GloryLogLevel.ERROR)
+                    GlorySessionPrefs.saveLastLinkAndUrls(
+                        context = this,
+                        subUrl = parts.canonicalSubUrl,
+                        renewUrl = res.renewUrl,
+                        supportUrl = res.supportUrl
+                    )
+                    val bestRenew = GlorySessionPrefs.getBestRenewUrl(this, res.renewUrl, res.supportUrl)
+                    GlorySubscriptionBridge.clearActiveSessionKeepLink(this)
                     runUi {
                         isVerifying = false
+                        urlInput = parts.canonicalSubUrl
+                        failureKind = res.kind
+                        renewUrl = bestRenew
                         errorText = res.reason
                     }
                 }
                 is GloryCheckResult.NetworkError -> {
-                    GloryDiagnosticsLog.log("AUTH", "Login network error: ${res.detail}", GloryLogLevel.ERROR)
+                    GloryDiagnosticsLog.log("AUTH", "Login network error: ${res.detail}", GloryLogLevel.WARN)
                     runUi {
                         isVerifying = false
+                        urlInput = parts.canonicalSubUrl
+                        failureKind = GloryCheckFailureKind.OFFLINE
+                        renewUrl = null
                         errorText = if (isPersian) {
-                            "خطا در ارتباط با سرور کلادفلر (${res.detail})"
+                            "برای بررسی وضعیت اشتراک و ورود به برنامه اتصال اینترنت الزامی است. پس از بررسی اینترنت، روی «تلاش مجدد» بزنید."
                         } else {
-                            "Cannot reach Cloudflare panel (${res.detail})"
+                            "An active internet connection is required to verify your subscription before entering the app. Please check your connection and tap Retry."
                         }
                     }
                 }
@@ -446,6 +523,8 @@ class GloryLoginActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_LOGOUT_REASON = "glory_logout_reason"
+        const val EXTRA_FAILURE_KIND = "glory_failure_kind"
+        const val EXTRA_RENEW_URL = "glory_renew_url"
     }
 }
 
@@ -455,12 +534,16 @@ private fun GloryLoginScreen(
     urlInput: String,
     isVerifying: Boolean,
     errorText: String?,
+    failureKind: GloryCheckFailureKind,
+    renewUrl: String?,
     versionText: String,
     onUrlChanged: (String) -> Unit,
     onToggleLanguage: () -> Unit,
     onToggleTheme: () -> Unit,
     onScanQrCamera: () -> Unit,
     onPickQrGallery: () -> Unit,
+    onRenewClick: () -> Unit,
+    onRetryClick: () -> Unit,
     onSubmit: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
@@ -724,18 +807,109 @@ private fun GloryLoginScreen(
                     }
 
                     AnimatedVisibility(visible = !errorText.isNullOrBlank(), enter = fadeIn(), exit = fadeOut()) {
+                        val isOffline = failureKind == GloryCheckFailureKind.OFFLINE
+                        val cardBg = if (isOffline) palette.amberContainer else palette.crimsonContainer
+                        val cardAccent = if (isOffline) palette.amber else palette.crimson
+                        val statusTitle = when (failureKind) {
+                            GloryCheckFailureKind.OFFLINE ->
+                                if (isPersian) "📡 اتصال اینترنت برقرار نیست" else "📡 No Internet Connection"
+                            GloryCheckFailureKind.EXPIRED ->
+                                if (isPersian) "⏳ اشتراک شما منقضی شده است" else "⏳ Subscription Expired"
+                            GloryCheckFailureKind.QUOTA_EXCEEDED ->
+                                if (isPersian) "📊 حجم اشتراک شما تمام شده است" else "📊 Data Quota Exhausted"
+                            GloryCheckFailureKind.BANNED ->
+                                if (isPersian) "⛔ اشتراک مسدود یا غیرفعال است" else "⛔ Subscription Suspended"
+                            else ->
+                                if (isPersian) "⚠ خطا در اعتبارسنجی اشتراک" else "⚠ Subscription Verification Failed"
+                        }
+                        val showRenew = !isOffline && !renewUrl.isNullOrBlank()
+
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = palette.crimsonContainer,
-                            border = BorderStroke(1.dp, palette.crimson.copy(alpha = 0.45f))
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("login_status_card"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = cardBg,
+                            border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.55f))
                         ) {
-                            Text(
-                                text = "⚠️ ${errorText.orEmpty()}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textPrimary,
-                                modifier = Modifier.padding(14.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = statusTitle,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cardAccent
+                                )
+                                Text(
+                                    text = errorText.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (showRenew) {
+                                        Button(
+                                            onClick = onRenewClick,
+                                            enabled = !isVerifying,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("login_renew_button"),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = palette.accent,
+                                                contentColor = palette.onAccent
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = GloryIcons.Renew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isPersian) "تمدید اشتراک" else "Renew",
+                                                style = MaterialTheme.typography.labelLarge
+                                            )
+                                        }
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = onRetryClick,
+                                        enabled = !isVerifying,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("login_retry_button"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.65f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = palette.card.copy(alpha = 0.65f),
+                                            contentColor = palette.textPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = GloryIcons.Refresh,
+                                            contentDescription = null,
+                                            tint = cardAccent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isPersian) "تلاش مجدد" else "Retry",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

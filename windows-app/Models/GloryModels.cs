@@ -25,6 +25,16 @@ public enum LogLevel
     Error
 }
 
+public enum SubscriptionCheckFailureKind
+{
+    None = 0,
+    Offline = 1,
+    Expired = 2,
+    QuotaExceeded = 3,
+    Banned = 4,
+    InvalidLink = 5
+}
+
 public class PanelLinkParts
 {
     public string Origin { get; set; } = string.Empty;
@@ -297,6 +307,9 @@ public class PersistedState
     public List<string> PinnedServerKeys { get; set; } = new();
     public List<string> SeenAnnouncementIds { get; set; } = new();
     public string? SelectedServerId { get; set; }
+    public string LastSubscriptionUrl { get; set; } = string.Empty;
+    public string CachedRenewUrl { get; set; } = string.Empty;
+    public string CachedSupportUrl { get; set; } = string.Empty;
     public SubscriptionInfo? Subscription { get; set; }
     public List<ServerNode> CachedServers { get; set; } = new();
     public long PendingTxBytes { get; set; }

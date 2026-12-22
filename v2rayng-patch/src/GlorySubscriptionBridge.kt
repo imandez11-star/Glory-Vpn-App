@@ -353,6 +353,20 @@ object GlorySubscriptionBridge {
         MessageHelper.sendMsg2Service(context.applicationContext, AppConfig.MSG_MEASURE_DELAY, "")
     }
 
+    fun clearActiveSessionKeepLink(context: Context) {
+        try {
+            LauncherManager.stopService(context)
+        } catch (_: Exception) {
+        }
+        try {
+            MmkvManager.removeServerViaSubid(GLORY_SUB_ID)
+            MmkvManager.removeSubscription(GLORY_SUB_ID)
+        } catch (_: Exception) {
+        }
+        GloryTrafficTracker.clearAll()
+        GlorySessionPrefs.clearActiveSessionKeepLink(context)
+    }
+
     fun clearAllGloryData(context: Context) {
         try {
             LauncherManager.stopService(context)

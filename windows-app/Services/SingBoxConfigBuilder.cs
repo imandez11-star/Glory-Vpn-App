@@ -98,6 +98,48 @@ public static class SingBoxConfigBuilder
         "tci.ir"
     ];
 
+    /// <summary>
+    /// Builds a v2rayN-style Wintun TUN configuration where sing-box handles ONLY TUN, per-process Split Tunneling,
+    /// Discord Voice, Telegram CIDRs, and Iran bypass — forwarding proxied traffic to Xray-core's local SOCKS5 inbound.
+    /// </summary>
+    public static string BuildTunToXrayJson(
+        int xraySocksPort,
+        string coreDir,
+        bool bypassIran,
+        SplitTunnelMode splitMode,
+        IEnumerable<string> selectedProcesses,
+        bool discordVoiceBoost,
+        int clashApiPort,
+        string clashApiSecret,
+        int mixedProxyPort = 10828,
+        string? physicalDnsIp = null,
+        bool useRuleSets = true)
+    {
+        var socksOutbound = new Dictionary<string, object>
+        {
+            ["type"] = "socks",
+            ["tag"] = "proxy",
+            ["server"] = "127.0.0.1",
+            ["server_port"] = xraySocksPort,
+            ["version"] = "5"
+        };
+
+        return BuildConfigInternal(
+            proxyOutbound: socksOutbound,
+            coreDir: coreDir,
+            bypassIran: bypassIran,
+            splitMode: splitMode,
+            selectedProcesses: selectedProcesses,
+            discordVoiceBoost: discordVoiceBoost,
+            clashApiPort: clashApiPort,
+            clashApiSecret: clashApiSecret,
+            mixedProxyPort: mixedProxyPort,
+            proxyMode: WindowsProxyMode.Tun,
+            physicalDnsIp: physicalDnsIp,
+            useRuleSets: useRuleSets
+        );
+    }
+
     public static string BuildJson(
         ServerNode node,
         string coreDir,
@@ -114,6 +156,37 @@ public static class SingBoxConfigBuilder
         bool useRuleSets = true)
     {
         var outbound = BuildProxyOutbound(node, resolvedServerIp);
+        return BuildConfigInternal(
+            proxyOutbound: outbound,
+            coreDir: coreDir,
+            bypassIran: bypassIran,
+            splitMode: splitMode,
+            selectedProcesses: selectedProcesses,
+            discordVoiceBoost: discordVoiceBoost,
+            clashApiPort: clashApiPort,
+            clashApiSecret: clashApiSecret,
+            mixedProxyPort: mixedProxyPort,
+            proxyMode: proxyMode,
+            physicalDnsIp: physicalDnsIp,
+            useRuleSets: useRuleSets
+        );
+    }
+
+    private static string BuildConfigInternal(
+        Dictionary<string, object> proxyOutbound,
+        string coreDir,
+        bool bypassIran,
+        SplitTunnelMode splitMode,
+        IEnumerable<string> selectedProcesses,
+        bool discordVoiceBoost,
+        int clashApiPort,
+        string clashApiSecret,
+        int mixedProxyPort,
+        WindowsProxyMode proxyMode,
+        string? physicalDnsIp,
+        bool useRuleSets)
+    {
+        var outbound = proxyOutbound;
         var isTunMode = proxyMode == WindowsProxyMode.Tun;
         var hasDiscord = false;
         var hasTelegram = false;
@@ -127,10 +200,10 @@ public static class SingBoxConfigBuilder
         var hasGeoipIr = useRuleSets && File.Exists(geoipIrPath);
 
         // CRITICAL WINDOWS FIX:
-        // Never use `"address": "local"` on Windows TUN — it delegates to Windows Dnscache (svchost.exe),
-        // whose UDP-53 query loops back into GloryTUN -> dns-remote -> proxy -> dns-local (infinite deadlock!).
-        // Using the real physical NIC IPv4 DNS (or 223.5.5.5 fallback) over `detour: direct` + `auto_detect_interface: true`
-        // sends UDP directly out the physical adapter with ZERO loopback!
+        // 1. Use `tcp://1.1.1.1` over proxy for dns-remote — works over 100% of TCP/WS/CDN/XHTTP/Reality servers
+        //    even when the upstream proxy does not forward UDP-53 or when DoH TLS handshake stalls!
+        // 2. Never use `"address": "local"` on Windows TUN (avoids Windows Dnscache/svchost circular DNS deadlock).
+        //    Use the real physical NIC IPv4 DNS (or 223.5.5.5) over `detour: direct`.
         var localDnsAddress = IsValidIpv4(physicalDnsIp) ? physicalDnsIp!.Trim() : "223.5.5.5";
 
         var dnsServers = new List<object>
@@ -138,7 +211,7 @@ public static class SingBoxConfigBuilder
             new Dictionary<string, object>
             {
                 ["tag"] = "dns-remote",
-                ["address"] = "https://1.1.1.1/dns-query",
+                ["address"] = "tcp://1.1.1.1",
                 ["strategy"] = "prefer_ipv4",
                 ["detour"] = "proxy"
             },
@@ -159,6 +232,16 @@ public static class SingBoxConfigBuilder
                 ["server"] = "dns-local"
             }
         };
+
+        if (isTunMode)
+        {
+            // Never loop Xray/GloryVPN/sing-box DNS queries back into the proxy
+            dnsRules.Add(new Dictionary<string, object>
+            {
+                ["process_name"] = new[] { "xray.exe", "GloryVPN.exe", "sing-box.exe" },
+                ["server"] = "dns-local"
+            });
+        }
 
         if (isTunMode && (hasDiscord || splitMode != SplitTunnelMode.ProxySelected))
         {
@@ -262,10 +345,10 @@ public static class SingBoxConfigBuilder
 
         if (isTunMode)
         {
-            // Never loop GloryVPN's panel API requests or sing-box back into TUN
+            // CRITICAL: Never loop xray.exe, GloryVPN.exe, or sing-box.exe back into GloryTUN!
             routeRules.Add(new Dictionary<string, object>
             {
-                ["process_name"] = new[] { "GloryVPN.exe", "sing-box.exe" },
+                ["process_name"] = new[] { "xray.exe", "GloryVPN.exe", "sing-box.exe" },
                 ["outbound"] = "direct"
             });
         }
@@ -349,10 +432,10 @@ public static class SingBoxConfigBuilder
         var inbounds = new List<object>();
         if (isTunMode)
         {
-            // Clean Wintun TUN config:
+            // Clean v2rayN-grade Wintun TUN config:
             // - 198.18.0.1/30 (RFC 2544 benchmark range — zero collision with LAN/Docker/WSL)
-            // - NO route_exclude_address so router DNS (e.g. 192.168.1.1:53) enters TUN and gets hijacked cleanly
-            //   while non-DNS LAN traffic still exits direct via `ip_is_private: true`.
+            // - strict_route: true ensures Windows sends DNS queries directly into GloryTUN instead of
+            //   leaking to poisoned ISP router DNS (10.10.34.x), while LAN stays direct via ip_is_private.
             inbounds.Add(new Dictionary<string, object>
             {
                 ["type"] = "tun",
@@ -361,7 +444,7 @@ public static class SingBoxConfigBuilder
                 ["address"] = new[] { "198.18.0.1/30" },
                 ["mtu"] = 1400,
                 ["auto_route"] = true,
-                ["strict_route"] = false,
+                ["strict_route"] = true,
                 ["stack"] = "mixed",
                 ["endpoint_independent_nat"] = true,
                 ["udp_timeout"] = "5m"

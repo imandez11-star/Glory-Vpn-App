@@ -21,6 +21,7 @@
             <SolidColorBrush x:Key="DangerBrush" Color="#EF4444"/>
             <SolidColorBrush x:Key="DangerSoftBrush" Color="#22EF4444"/>
             <SolidColorBrush x:Key="WarningBrush" Color="#F59E0B"/>
+            <SolidColorBrush x:Key="WarningSoftBrush" Color="#22F59E0B"/>
 
             <!-- Primary Rounded Button -->
             <Style x:Key="PrimaryButton" TargetType="Button">

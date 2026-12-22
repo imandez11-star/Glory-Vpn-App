@@ -57,6 +57,8 @@ public partial class MainWindow : Window
     private ServerAnnouncementInfo? _activeAnnouncement;
     private CancellationTokenSource? _updateDownloadCts;
     private CancellationTokenSource? _pingCts;
+    private string? _loginRenewUrl;
+    private bool _isVerifyingLogin;
     private readonly string _appVersion;
     private readonly bool _isPortable;
 
@@ -769,108 +771,190 @@ public partial class MainWindow : Window
 
     private async Task BootstrapSessionAsync()
     {
-        if (_state.Subscription == null || string.IsNullOrWhiteSpace(_state.Subscription.Token))
+        var savedUrl = !string.IsNullOrWhiteSpace(_state.Subscription?.SubUrl)
+            ? _state.Subscription!.SubUrl
+            : _state.LastSubscriptionUrl;
+
+        if (string.IsNullOrWhiteSpace(savedUrl))
         {
             ShowLoginView();
             return;
         }
 
-        LoadServersIntoUi(_state.CachedServers);
-        ShowDashboardView();
-        UpdateSubscriptionWidgets();
-
-        var parts = new PanelLinkParts
-        {
-            Origin = _state.Subscription.PanelOrigin,
-            Token = _state.Subscription.Token,
-            CanonicalSubUrl = _state.Subscription.SubUrl
-        };
-
-        AppendLog("AUTH", $"Refreshing saved subscription for {_state.Subscription.Username}...", LogLevel.Info);
-        var res = await _api.VerifyAndFetchAsync(parts);
-        if (res.IsOk && res.Subscription != null)
-        {
-            _state.Subscription = res.Subscription;
-            if (res.Servers.Count > 0) _state.CachedServers = res.Servers;
-            _store.Save(_state);
-            LoadServersIntoUi(_state.CachedServers);
-            UpdateSubscriptionWidgets();
-            AppendLog("SUB", $"Loaded {_servers.Count} servers ({res.Subscription.Username})", LogLevel.Success);
-
-            _ = ReportPresenceAsync("online");
-            _ = CheckServerMetaAsync(res.Update, res.Announcement);
-            await TestAllPingsAsync(autoSelectFastest: _state.AutoBestServer);
-
-            if (_state.PendingTxBytes + _state.PendingRxBytes >= 1L * 1024L * 1024L)
-            {
-                _ = SyncPendingTrafficToPanelAsync(force: true);
-            }
-        }
-        else if (res.IsRejected)
-        {
-            AppendLog("AUTH", $"Subscription rejected: {res.ErrorMessage}", LogLevel.Error);
-            await DisconnectAsync(sendOfflinePresence: false);
-            _state.Subscription = null;
-            _state.CachedServers.Clear();
-            _store.Save(_state);
-            ShowLoginView(res.ErrorMessage);
-        }
-        else
-        {
-            AppendLog("SUB", $"Offline mode using cached servers ({res.ErrorMessage})", LogLevel.Warn);
-            await TestAllPingsAsync(autoSelectFastest: _state.AutoBestServer);
-        }
+        // Strict pre-entry gate: ALWAYS stay on LoginView until online verification succeeds!
+        LoginLinkBox.Text = savedUrl.Trim();
+        ShowLoginView();
+        await VerifyAndSignInAsync(savedUrl.Trim(), isAutoBootstrap: true);
     }
 
     private async void SignIn_Click(object sender, RoutedEventArgs e)
     {
+        await VerifyAndSignInAsync(LoginLinkBox.Text.Trim(), isAutoBootstrap: false);
+    }
+
+    private async void LoginRetry_Click(object sender, RoutedEventArgs e)
+    {
+        var raw = LoginLinkBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            raw = !string.IsNullOrWhiteSpace(_state.LastSubscriptionUrl)
+                ? _state.LastSubscriptionUrl
+                : (_state.Subscription?.SubUrl ?? string.Empty);
+            if (!string.IsNullOrWhiteSpace(raw))
+                LoginLinkBox.Text = raw;
+        }
+        await VerifyAndSignInAsync(raw, isAutoBootstrap: false);
+    }
+
+    private void LoginRenew_Click(object sender, RoutedEventArgs e)
+    {
+        var url = ResolveBestRenewUrl(_loginRenewUrl, null);
+        if (GloryCloudflareClient.IsSafeHttpsPublicUrl(url))
+        {
+            try { Process.Start(new ProcessStartInfo(url!) { UseShellExecute = true }); } catch { }
+        }
+    }
+
+    private string? ResolveBestRenewUrl(string? primaryRenew, string? primarySupport)
+    {
+        var candidates = new[]
+        {
+            primaryRenew,
+            primarySupport,
+            _state.Subscription?.RenewUrl,
+            _state.Subscription?.SupportUrl,
+            _state.CachedRenewUrl,
+            _state.CachedSupportUrl
+        };
+        return candidates.FirstOrDefault(GloryCloudflareClient.IsSafeHttpsPublicUrl);
+    }
+
+    private async Task VerifyAndSignInAsync(string rawInput, bool isAutoBootstrap)
+    {
+        if (_isVerifyingLogin) return;
+        _isVerifyingLogin = true;
+
         try
         {
             LoginErrorBorder.Visibility = Visibility.Collapsed;
-            var raw = LoginLinkBox.Text.Trim();
-            var parts = GloryCloudflareClient.ParsePanelLink(raw);
+            var parts = GloryCloudflareClient.ParsePanelLink(rawInput);
             if (parts == null)
             {
-                ShowLoginError(_state.IsPersian
-                    ? "لطفاً لینک معتبر پنل (شروع با https:// و دارای /sub/ یا /info/) وارد کنید."
-                    : "Please enter a valid panel link (https://.../sub/... or /info/...).");
+                ShowLoginStatusCard(
+                    SubscriptionCheckFailureKind.InvalidLink,
+                    _state.IsPersian
+                        ? "لطفاً لینک معتبر پنل (شروع با https:// و دارای /sub/ یا /info/) وارد کنید."
+                        : "Please enter a valid panel link (https://.../sub/... or /info/...).",
+                    renewUrl: null
+                );
                 return;
             }
 
-            SignInBtn.IsEnabled = false;
-            SignInBtn.Content = _state.IsPersian ? "در حال بررسی..." : "Verifying...";
+            // Always persist the user's link so it is NEVER lost on offline/expiry/quota errors
+            if (!string.Equals(_state.LastSubscriptionUrl, parts.CanonicalSubUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                _state.LastSubscriptionUrl = parts.CanonicalSubUrl;
+                _store.Save(_state);
+            }
 
+            SignInBtn.IsEnabled = false;
+            LoginRetryBtn.IsEnabled = false;
+            PasteLinkBtn.IsEnabled = false;
+            SignInBtn.Content = _state.IsPersian
+                ? (isAutoBootstrap ? "در حال بررسی اشتراک..." : "در حال بررسی...")
+                : (isAutoBootstrap ? "Checking subscription..." : "Verifying...");
+
+            AppendLog("AUTH", $"Verifying subscription online ({parts.Origin})...", LogLevel.Info);
             var res = await _api.VerifyAndFetchAsync(parts);
-            SignInBtn.IsEnabled = true;
-            ApplyLanguageStrings();
 
             if (res.IsOk && res.Subscription != null)
             {
                 _state.Subscription = res.Subscription;
-                _state.CachedServers = res.Servers;
-                _state.SelectedServerId = res.Servers.FirstOrDefault()?.Id;
+                _state.LastSubscriptionUrl = res.Subscription.SubUrl;
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.Subscription.RenewUrl))
+                    _state.CachedRenewUrl = res.Subscription.RenewUrl;
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.Subscription.SupportUrl))
+                    _state.CachedSupportUrl = res.Subscription.SupportUrl;
+                if (res.Servers.Count > 0)
+                {
+                    _state.CachedServers = res.Servers;
+                    if (string.IsNullOrWhiteSpace(_state.SelectedServerId) ||
+                        res.Servers.All(s => s.Id != _state.SelectedServerId))
+                    {
+                        _state.SelectedServerId = res.Servers[0].Id;
+                    }
+                }
                 _store.Save(_state);
 
-                LoadServersIntoUi(res.Servers);
+                LoadServersIntoUi(_state.CachedServers);
                 ShowDashboardView();
                 UpdateSubscriptionWidgets();
-                AppendLog("AUTH", $"Signed in as {res.Subscription.Username} ({res.Servers.Count} servers)", LogLevel.Success);
+                AppendLog("AUTH", $"Verified online as {res.Subscription.Username} ({_servers.Count} servers)", LogLevel.Success);
 
                 _offlineSentWhileHidden = false;
                 _ = ReportPresenceAsync("online");
                 _ = CheckServerMetaAsync(res.Update, res.Announcement);
                 await TestAllPingsAsync(autoSelectFastest: _state.AutoBestServer);
+
+                if (_state.PendingTxBytes + _state.PendingRxBytes >= 1L * 1024L * 1024L)
+                {
+                    _ = SyncPendingTrafficToPanelAsync(force: true);
+                }
+            }
+            else if (res.IsRejected)
+            {
+                AppendLog("AUTH", $"Subscription blocked/expired ({res.FailureKind}): {res.ErrorMessage}", LogLevel.Error);
+                await DisconnectAsync(sendOfflinePresence: false);
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.RenewUrl))
+                    _state.CachedRenewUrl = res.RenewUrl!;
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.SupportUrl))
+                    _state.CachedSupportUrl = res.SupportUrl!;
+                // Clear active servers/session ONLY — NEVER erase LastSubscriptionUrl or LoginLinkBox!
+                _state.Subscription = null;
+                _state.CachedServers.Clear();
+                _store.Save(_state);
+
+                LoginLinkBox.Text = parts.CanonicalSubUrl;
+                ShowLoginView();
+                ShowLoginStatusCard(
+                    res.FailureKind,
+                    res.ErrorMessage ?? (_state.IsPersian ? "اشتراک شما فعال نیست." : "Your subscription is not active."),
+                    ResolveBestRenewUrl(res.RenewUrl, res.SupportUrl)
+                );
             }
             else
             {
-                ShowLoginError(res.ErrorMessage ?? (_state.IsPersian ? "خطا در اتصال به پنل" : "Connection error"));
+                // Strict offline block: NEVER enter dashboard offline; stay on Login with link intact!
+                AppendLog("AUTH", $"Online verification failed (offline/network): {res.ErrorMessage}", LogLevel.Warn);
+                LoginLinkBox.Text = parts.CanonicalSubUrl;
+                ShowLoginView();
+                ShowLoginStatusCard(
+                    SubscriptionCheckFailureKind.Offline,
+                    _state.IsPersian
+                        ? "برای بررسی وضعیت اشتراک و ورود به برنامه اتصال اینترنت الزامی است. پس از بررسی اینترنت، روی «تلاش مجدد» بزنید."
+                        : "An active internet connection is required to verify your subscription before entering the app. Check your connection and click Retry.",
+                    renewUrl: null
+                );
             }
         }
         catch (Exception ex)
         {
+            AppendLog("AUTH", $"Verification error: {ex.Message}", LogLevel.Error);
+            ShowLoginStatusCard(
+                SubscriptionCheckFailureKind.Offline,
+                _state.IsPersian
+                    ? $"خطا در برقراری ارتباط با سرور پنل: {ex.Message}"
+                    : $"Could not reach subscription server: {ex.Message}",
+                renewUrl: null
+            );
+        }
+        finally
+        {
+            _isVerifyingLogin = false;
             SignInBtn.IsEnabled = true;
+            LoginRetryBtn.IsEnabled = true;
+            PasteLinkBtn.IsEnabled = true;
             ApplyLanguageStrings();
-            ShowLoginError(ex.Message);
         }
     }
 
@@ -891,6 +975,11 @@ public partial class MainWindow : Window
             if (res.IsOk && res.Subscription != null)
             {
                 _state.Subscription = res.Subscription;
+                _state.LastSubscriptionUrl = res.Subscription.SubUrl;
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.Subscription.RenewUrl))
+                    _state.CachedRenewUrl = res.Subscription.RenewUrl;
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.Subscription.SupportUrl))
+                    _state.CachedSupportUrl = res.Subscription.SupportUrl;
                 if (res.Servers.Count > 0) _state.CachedServers = res.Servers;
                 _store.Save(_state);
                 LoadServersIntoUi(_state.CachedServers);
@@ -904,15 +993,34 @@ public partial class MainWindow : Window
             }
             else if (res.IsRejected)
             {
+                var preservedLink = parts.CanonicalSubUrl;
+                var renewUrl = ResolveBestRenewUrl(res.RenewUrl, res.SupportUrl);
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.RenewUrl))
+                    _state.CachedRenewUrl = res.RenewUrl!;
+                if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.SupportUrl))
+                    _state.CachedSupportUrl = res.SupportUrl!;
+
                 await DisconnectAsync(sendOfflinePresence: false);
+                _state.LastSubscriptionUrl = preservedLink;
                 _state.Subscription = null;
                 _state.CachedServers.Clear();
                 _store.Save(_state);
-                ShowLoginView(res.ErrorMessage);
+
+                LoginLinkBox.Text = preservedLink;
+                ShowLoginView();
+                ShowLoginStatusCard(
+                    res.FailureKind,
+                    res.ErrorMessage ?? (_state.IsPersian ? "اشتراک شما غیرفعال یا منقضی شده است." : "Your subscription has expired or been disabled."),
+                    renewUrl
+                );
             }
             else
             {
-                ShowBanner(res.ErrorMessage ?? "Network error", isError: true);
+                ShowBanner(
+                    _state.IsPersian
+                        ? "اتصال اینترنت برای بروزرسانی اشتراک برقرار نیست."
+                        : (res.ErrorMessage ?? "Network error"),
+                    isError: true);
             }
         }
         catch (Exception ex)
@@ -1013,7 +1121,14 @@ public partial class MainWindow : Window
                 _connectedSinceUtc = DateTimeOffset.UtcNow;
                 _sessionTrafficBytes = 0;
                 _tickTimer.Start();
-                DismissBanner();
+                if (_core.DidAutoFallback && !string.IsNullOrWhiteSpace(_core.AutoFallbackNotice))
+                {
+                    ShowBanner(_core.AutoFallbackNotice!, isError: false);
+                }
+                else
+                {
+                    DismissBanner();
+                }
                 UpdateConnectionUi();
 
                 // Notify panel that VPN is actively connected + verify real end-to-end tunnel latency
@@ -1050,17 +1165,37 @@ public partial class MainWindow : Window
 
         if (delay > 0)
         {
-            AppendLog("TEST", $"Real tunnel check OK -> {node.Remark} ({delay} ms)", LogLevel.Success);
+            AppendLog("TEST", $"Real tunnel check OK -> {node.Remark} [{_core.ActiveEngineLabel}] ({delay} ms)", LogLevel.Success);
             ConnServerSubtitle.Text = $"{node.Remark}  •  ✓ {delay} ms";
+            return;
         }
-        else
+
+        // If TUN failed to pass traffic while underlying Xray/proxy works, auto-fallback to System Proxy!
+        if (_core.ActiveProxyMode == WindowsProxyMode.Tun)
         {
-            var reasonSuffix = string.IsNullOrWhiteSpace(probeErr) ? string.Empty : $" ({probeErr})";
-            AppendLog("TEST", $"Tunnel started but no internet response from {node.Remark}{reasonSuffix}", LogLevel.Warn);
-            ShowBanner(_state.IsPersian
-                ? $"اتصال به «{node.Remark}» برقرار شد ولی پاسخی از اینترنت نیامد{reasonSuffix}. بخش لاگ را بررسی کنید."
-                : $"Connected to {node.Remark}, but remote server did not respond{reasonSuffix}.", isError: true);
+            var (fallbackOk, fallbackNotice) = await _core.FallbackToSystemProxyIfTunAsync();
+            if (fallbackOk && _isConnected)
+            {
+                UpdateConnectionUi();
+                if (!string.IsNullOrWhiteSpace(fallbackNotice))
+                {
+                    ShowBanner(fallbackNotice, isError: false);
+                }
+                var (retryDelay, _) = await _core.TestRealTunnelDelayAsync();
+                if (retryDelay > 0 && _isConnected)
+                {
+                    AppendLog("TEST", $"Fallback System Proxy check OK -> {node.Remark} ({retryDelay} ms)", LogLevel.Success);
+                    ConnServerSubtitle.Text = $"{node.Remark}  •  ✓ {retryDelay} ms";
+                    return;
+                }
+            }
         }
+
+        var reasonSuffix = string.IsNullOrWhiteSpace(probeErr) ? string.Empty : $" ({probeErr})";
+        AppendLog("TEST", $"Tunnel started but no internet response from {node.Remark}{reasonSuffix}", LogLevel.Warn);
+        ShowBanner(_state.IsPersian
+            ? $"اتصال به «{node.Remark}» برقرار شد ولی پاسخی از اینترنت نیامد{reasonSuffix}. سرور دیگری را امتحان کنید یا بخش لاگ را ببینید."
+            : $"Connected to {node.Remark}, but remote server did not respond{reasonSuffix}.", isError: true);
     }
 
     private async Task DisconnectAsync(bool sendOfflinePresence)
@@ -1725,11 +1860,16 @@ public partial class MainWindow : Window
         await DisconnectAsync(sendOfflinePresence: true);
         DrawerOverlay.Visibility = Visibility.Collapsed;
         _state.Subscription = null;
+        _state.LastSubscriptionUrl = string.Empty;
+        _state.CachedRenewUrl = string.Empty;
+        _state.CachedSupportUrl = string.Empty;
         _state.CachedServers.Clear();
         _state.SelectedServerId = null;
         _store.Save(_state);
         _servers.Clear();
+        _loginRenewUrl = null;
         LoginLinkBox.Text = string.Empty;
+        LoginErrorBorder.Visibility = Visibility.Collapsed;
         ShowLoginView();
     }
 
@@ -1820,7 +1960,10 @@ public partial class MainWindow : Window
         DrawerMenuBtn.Visibility = Visibility.Collapsed;
         RefreshSubTopBtn.Visibility = Visibility.Collapsed;
         TitleStatusPill.Visibility = Visibility.Collapsed;
-        if (!string.IsNullOrWhiteSpace(error)) ShowLoginError(error);
+        if (!string.IsNullOrWhiteSpace(error))
+        {
+            ShowLoginStatusCard(SubscriptionCheckFailureKind.InvalidLink, error, ResolveBestRenewUrl(null, null));
+        }
     }
 
     private void ShowDashboardView()
@@ -1833,9 +1976,36 @@ public partial class MainWindow : Window
         ShowSubPage(HomePage);
     }
 
-    private void ShowLoginError(string msg)
+    private void ShowLoginStatusCard(SubscriptionCheckFailureKind kind, string message, string? renewUrl)
     {
-        LoginErrorText.Text = msg;
+        var fa = _state.IsPersian;
+        var isOffline = kind == SubscriptionCheckFailureKind.Offline;
+
+        var title = kind switch
+        {
+            SubscriptionCheckFailureKind.Offline => fa ? "📡 اتصال اینترنت برقرار نیست" : "📡 No Internet Connection",
+            SubscriptionCheckFailureKind.Expired => fa ? "⏳ اشتراک شما منقضی شده است" : "⏳ Subscription Expired",
+            SubscriptionCheckFailureKind.QuotaExceeded => fa ? "📊 حجم اشتراک شما تمام شده است" : "📊 Data Quota Exhausted",
+            SubscriptionCheckFailureKind.Banned => fa ? "⛔ اشتراک مسدود یا غیرفعال است" : "⛔ Subscription Suspended",
+            _ => fa ? "⚠ خطا در اعتبارسنجی اشتراک" : "⚠ Subscription Verification Failed"
+        };
+
+        LoginErrorTitle.Text = title;
+        LoginErrorText.Text = message;
+
+        var softKey = isOffline ? "WarningSoftBrush" : "DangerSoftBrush";
+        var accentKey = isOffline ? "WarningBrush" : "DangerBrush";
+        LoginErrorBorder.Background = (System.Windows.Media.Brush)FindResource(softKey);
+        LoginErrorBorder.BorderBrush = (System.Windows.Media.Brush)FindResource(accentKey);
+        LoginErrorTitle.Foreground = (System.Windows.Media.Brush)FindResource(accentKey);
+
+        _loginRenewUrl = GloryCloudflareClient.IsSafeHttpsPublicUrl(renewUrl) ? renewUrl : null;
+        var showRenew = !isOffline && !string.IsNullOrWhiteSpace(_loginRenewUrl);
+        LoginRenewBtn.Visibility = showRenew ? Visibility.Visible : Visibility.Collapsed;
+        LoginRetryBtn.Visibility = Visibility.Visible;
+        Grid.SetColumn(LoginRetryBtn, showRenew ? 2 : 0);
+        Grid.SetColumnSpan(LoginRetryBtn, showRenew ? 1 : 3);
+
         LoginErrorBorder.Visibility = Visibility.Visible;
     }
 
@@ -1939,14 +2109,12 @@ public partial class MainWindow : Window
         }
         else if (_isConnected)
         {
-            var modeTag = _core.ActiveProxyMode == WindowsProxyMode.SystemProxy
-                ? (fa ? "پروکسی سیستم" : "System Proxy")
-                : "TUN";
+            var modeTag = _core.ActiveEngineLabel;
             ConnStateTitle.Text = fa ? $"متصل و ایمن ({modeTag})" : $"Connected & Protected ({modeTag})";
             TitleStatusText.Text = fa ? $"متصل ({modeTag})" : $"Connected ({modeTag})";
             TitleStatusText.Foreground = emerald;
             SetPowerButtonVisual(emerald, fa ? "قطع" : "Stop");
-            SetTrayTooltipSafe($"Glory VPN - Connected ({selected?.Remark ?? "Active"})");
+            SetTrayTooltipSafe($"Glory VPN - Connected ({selected?.Remark ?? modeTag})");
         }
         else
         {
@@ -1983,6 +2151,8 @@ public partial class MainWindow : Window
 
         PasteLinkBtn.Content = fa ? "جای‌گذاری" : "Paste";
         SignInBtn.Content = fa ? "ورود به اشتراک" : "Sign In";
+        LoginRenewBtn.Content = fa ? "⚡ تمدید اشتراک" : "⚡ Renew Plan";
+        LoginRetryBtn.Content = fa ? "↻ تلاش مجدد" : "↻ Retry";
         TimerCaption.Text = fa ? "مدت" : "Duration";
         DownCaption.Text = fa ? "↓ دانلود" : "↓ Down";
         UpCaption.Text = fa ? "↑ آپلود" : "↑ Up";

@@ -14,7 +14,10 @@ public sealed record CheckSubscriptionResult(
     List<ServerNode> Servers,
     AppUpdateInfo? Update,
     ServerAnnouncementInfo? Announcement,
-    string? ErrorMessage
+    string? ErrorMessage,
+    SubscriptionCheckFailureKind FailureKind = SubscriptionCheckFailureKind.None,
+    string? RenewUrl = null,
+    string? SupportUrl = null
 );
 
 public sealed record UsageSyncResult(
@@ -152,20 +155,53 @@ public sealed class GloryCloudflareClient
             using (doc)
             {
                 var root = doc?.RootElement;
+                var rejectedSupportUrl = root != null
+                    ? ParseSafeUrlField(root.Value, "supportUrl", "support_url", "telegramUrl", "telegram_url", "supportLink", "support")
+                    : null;
+                var rejectedRenewUrl = root != null
+                    ? ParseSafeUrlField(root.Value, "renewUrl", "renew_url", "buyUrl", "buy_url", "shopUrl", "subscribeUrl", "renewLink", "renew")
+                    : null;
+
                 if (!resp.IsSuccessStatusCode)
                 {
+                    var statusStr = TryGetString(root, "status") ?? string.Empty;
                     var reason = TryGetString(root, "reason");
+                    var quotaFlag = TryGetBool(root, "quotaExceeded");
                     if (!string.IsNullOrWhiteSpace(reason))
-                        return new CheckSubscriptionResult(false, true, null, new(), null, null, reason);
+                    {
+                        var kind = ClassifyFailureKind(statusStr, reason, quotaFlag);
+                        return new CheckSubscriptionResult(false, true, null, new(), null, null, reason, kind, rejectedRenewUrl, rejectedSupportUrl);
+                    }
                     if ((int)resp.StatusCode is 403 or 404)
-                        return new CheckSubscriptionResult(false, true, null, new(), null, null, "اشتراک معتبر نیست یا منقضی شده است.");
-                    return new CheckSubscriptionResult(false, false, null, new(), null, null, $"HTTP {(int)resp.StatusCode}");
+                    {
+                        return new CheckSubscriptionResult(
+                            false, true, null, new(), null, null,
+                            "اشتراک معتبر نیست، غیرفعال شده یا منقضی شده است.",
+                            SubscriptionCheckFailureKind.InvalidLink, rejectedRenewUrl, rejectedSupportUrl);
+                    }
+                    return new CheckSubscriptionResult(
+                        false, false, null, new(), null, null,
+                        $"HTTP {(int)resp.StatusCode}",
+                        SubscriptionCheckFailureKind.Offline, rejectedRenewUrl, rejectedSupportUrl);
                 }
 
-                if (root == null || !string.Equals(TryGetString(root, "status"), "ok", StringComparison.OrdinalIgnoreCase))
+                var okStatus = TryGetString(root, "status") ?? string.Empty;
+                if (root == null || !string.Equals(okStatus, "ok", StringComparison.OrdinalIgnoreCase))
                 {
-                    var reason = TryGetString(root, "reason") ?? "پاسخ نامعتبر از پنل دریافت شد.";
-                    return new CheckSubscriptionResult(false, true, null, new(), null, null, reason);
+                    var quotaFlag = TryGetBool(root, "quotaExceeded");
+                    var reason = TryGetString(root, "reason");
+                    var kind = ClassifyFailureKind(okStatus, reason, quotaFlag);
+                    var fallbackMsg = kind switch
+                    {
+                        SubscriptionCheckFailureKind.QuotaExceeded => "📊 حجم اشتراک شما به پایان رسیده است.",
+                        SubscriptionCheckFailureKind.Expired => "⏳ اعتبار اشتراک شما به پایان رسیده است.",
+                        SubscriptionCheckFailureKind.Banned => "⛔ اشتراک شما مسدود یا غیرفعال شده است.",
+                        _ => "پاسخ نامعتبر از پنل دریافت شد."
+                    };
+                    return new CheckSubscriptionResult(
+                        false, true, null, new(), null, null,
+                        !string.IsNullOrWhiteSpace(reason) ? reason : fallbackMsg,
+                        kind, rejectedRenewUrl, rejectedSupportUrl);
                 }
 
                 var subUrlRaw = TryGetString(root, "subUrl");
@@ -213,8 +249,8 @@ public sealed class GloryCloudflareClient
                     }
                 }
 
-                var supportUrl = ParseSafeUrlField(root.Value, "supportUrl", "support_url", "telegramUrl", "telegram_url", "supportLink", "support");
-                var renewUrl = ParseSafeUrlField(root.Value, "renewUrl", "renew_url", "buyUrl", "buy_url", "shopUrl", "subscribeUrl", "renewLink", "renew");
+                var supportUrl = rejectedSupportUrl;
+                var renewUrl = rejectedRenewUrl;
 
                 var info = new SubscriptionInfo
                 {
@@ -232,16 +268,48 @@ public sealed class GloryCloudflareClient
                     RenewUrl = renewUrl ?? string.Empty
                 };
 
+                // Client-side strict enforcement even if an older panel returned status="ok"
+                var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (info.ExpireAtMs > 0 && nowMs > info.ExpireAtMs)
+                {
+                    return new CheckSubscriptionResult(
+                        false, true, null, new(), null, null,
+                        "⏳ اعتبار اشتراک شما به پایان رسیده است.",
+                        SubscriptionCheckFailureKind.Expired, renewUrl, supportUrl);
+                }
+                if (!info.IsUnlimitedQuota && info.TotalBytes > 0 && info.UsedBytes >= info.TotalBytes)
+                {
+                    return new CheckSubscriptionResult(
+                        false, true, null, new(), null, null,
+                        "📊 حجم اشتراک شما به پایان رسیده است.",
+                        SubscriptionCheckFailureKind.QuotaExceeded, renewUrl, supportUrl);
+                }
+
                 var embeddedUpdate = ParseUpdateObject(root.Value, "windowsUpdate", "update", "appUpdate", "latestUpdate", "release");
                 var embeddedAnnouncement = ParseAnnouncementObject(root.Value, "announcement", "message");
 
-                return new CheckSubscriptionResult(true, false, info, servers, embeddedUpdate, embeddedAnnouncement, null);
+                return new CheckSubscriptionResult(true, false, info, servers, embeddedUpdate, embeddedAnnouncement, null, SubscriptionCheckFailureKind.None, renewUrl, supportUrl);
             }
         }
         catch (Exception ex)
         {
-            return new CheckSubscriptionResult(false, false, null, new(), null, null, ex.Message);
+            return new CheckSubscriptionResult(false, false, null, new(), null, null, ex.Message, SubscriptionCheckFailureKind.Offline);
         }
+    }
+
+    private static SubscriptionCheckFailureKind ClassifyFailureKind(string? status, string? reason, bool quotaFlag)
+    {
+        if (quotaFlag || string.Equals(status, "quota_exceeded", StringComparison.OrdinalIgnoreCase))
+            return SubscriptionCheckFailureKind.QuotaExceeded;
+
+        var combined = $"{status} {reason}".ToLowerInvariant();
+        if (combined.Contains("حجم") || combined.Contains("ترافیک") || combined.Contains("quota") || combined.Contains("traffic"))
+            return SubscriptionCheckFailureKind.QuotaExceeded;
+        if (combined.Contains("منقضی") || combined.Contains("اعتبار") || combined.Contains("expire") || combined.Contains("پایان"))
+            return SubscriptionCheckFailureKind.Expired;
+        if (combined.Contains("مسدود") || combined.Contains("غیرفعال") || combined.Contains("ban") || combined.Contains("suspend") || combined.Contains("disabled"))
+            return SubscriptionCheckFailureKind.Banned;
+        return SubscriptionCheckFailureKind.InvalidLink;
     }
 
     public async Task<PresenceResult> ReportPresenceAsync(

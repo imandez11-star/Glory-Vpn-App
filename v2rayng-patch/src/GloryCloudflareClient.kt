@@ -104,13 +104,27 @@ data class GlorySubInfo(
         get() = totalGB <= 0.0 || totalGB >= 9999.0
 }
 
+enum class GloryCheckFailureKind {
+    NONE,
+    OFFLINE,
+    EXPIRED,
+    QUOTA_EXCEEDED,
+    BANNED,
+    INVALID_LINK
+}
+
 sealed class GloryCheckResult {
     data class Ok(
         val info: GlorySubInfo,
         val embeddedUpdate: GloryAppUpdate? = null,
         val embeddedAnnouncement: GloryAnnouncement? = null
     ) : GloryCheckResult()
-    data class Rejected(val reason: String) : GloryCheckResult()
+    data class Rejected(
+        val reason: String,
+        val kind: GloryCheckFailureKind = GloryCheckFailureKind.INVALID_LINK,
+        val renewUrl: String? = null,
+        val supportUrl: String? = null
+    ) : GloryCheckResult()
     data class NetworkError(val detail: String) : GloryCheckResult()
 }
 
@@ -149,10 +163,14 @@ object GlorySessionPrefs {
     private const val KEY_RENEW_URL = "renew_url"
     private const val KEY_DEVICE_ID = "glory_device_id"
     private const val KEY_SUB_ID = "v2rayng_sub_id"
+    private const val KEY_LAST_SUB_URL = "last_sub_url"
+    private const val KEY_CACHED_RENEW_URL = "cached_renew_url"
+    private const val KEY_CACHED_SUPPORT_URL = "cached_support_url"
 
     fun save(context: Context, info: GlorySubInfo) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_SUB_URL, info.subUrl)
+            .putString(KEY_LAST_SUB_URL, info.subUrl)
             .putString(KEY_ORIGIN, info.panelOrigin)
             .putString(KEY_TOKEN, info.token)
             .putString(KEY_USERNAME, info.username)
@@ -163,17 +181,67 @@ object GlorySessionPrefs {
             .putString(KEY_BRAND, info.brandName)
             .putInt(KEY_MAX_DEVICES, info.maxDevices)
             .apply {
-                if (!info.supportUrl.isNullOrBlank()) putString(KEY_SUPPORT_URL, info.supportUrl) else remove(KEY_SUPPORT_URL)
-                if (!info.renewUrl.isNullOrBlank()) putString(KEY_RENEW_URL, info.renewUrl) else remove(KEY_RENEW_URL)
+                if (!info.supportUrl.isNullOrBlank()) {
+                    putString(KEY_SUPPORT_URL, info.supportUrl)
+                    putString(KEY_CACHED_SUPPORT_URL, info.supportUrl)
+                } else {
+                    remove(KEY_SUPPORT_URL)
+                }
+                if (!info.renewUrl.isNullOrBlank()) {
+                    putString(KEY_RENEW_URL, info.renewUrl)
+                    putString(KEY_CACHED_RENEW_URL, info.renewUrl)
+                } else {
+                    remove(KEY_RENEW_URL)
+                }
             }
             .apply()
+    }
+
+    fun saveLastLinkAndUrls(
+        context: Context,
+        subUrl: String? = null,
+        renewUrl: String? = null,
+        supportUrl: String? = null
+    ) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .apply {
+                if (!subUrl.isNullOrBlank()) putString(KEY_LAST_SUB_URL, subUrl.trim())
+                if (!renewUrl.isNullOrBlank()) putString(KEY_CACHED_RENEW_URL, renewUrl.trim())
+                if (!supportUrl.isNullOrBlank()) putString(KEY_CACHED_SUPPORT_URL, supportUrl.trim())
+            }
+            .apply()
+    }
+
+    fun getLastSubUrl(context: Context): String? {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return sp.getString(KEY_SUB_URL, null)?.takeIf { it.isNotBlank() }
+            ?: sp.getString(KEY_LAST_SUB_URL, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun getBestRenewUrl(context: Context, primaryRenew: String? = null, primarySupport: String? = null): String? {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val candidates = listOf(
+            primaryRenew,
+            primarySupport,
+            sp.getString(KEY_RENEW_URL, null),
+            sp.getString(KEY_SUPPORT_URL, null),
+            sp.getString(KEY_CACHED_RENEW_URL, null),
+            sp.getString(KEY_CACHED_SUPPORT_URL, null)
+        )
+        return candidates.firstOrNull { GloryCloudflareClient.isSafeHttpsPublicUrl(it) }
     }
 
     fun updateSupportRenewUrls(context: Context, supportUrl: String?, renewUrl: String?) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .apply {
-                if (!supportUrl.isNullOrBlank()) putString(KEY_SUPPORT_URL, supportUrl)
-                if (!renewUrl.isNullOrBlank()) putString(KEY_RENEW_URL, renewUrl)
+                if (!supportUrl.isNullOrBlank()) {
+                    putString(KEY_SUPPORT_URL, supportUrl)
+                    putString(KEY_CACHED_SUPPORT_URL, supportUrl)
+                }
+                if (!renewUrl.isNullOrBlank()) {
+                    putString(KEY_RENEW_URL, renewUrl)
+                    putString(KEY_CACHED_RENEW_URL, renewUrl)
+                }
             }
             .apply()
     }
@@ -313,6 +381,34 @@ object GlorySessionPrefs {
         return created
     }
 
+    /**
+     * Clears active session credentials on subscription expiry/quota/ban while PRESERVING
+     * the user's saved subscription link and cached renew/support URLs so they can renew and retry.
+     */
+    fun clearActiveSessionKeepLink(context: Context) {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val preservedLink = getLastSubUrl(context)
+        val preservedRenew = sp.getString(KEY_CACHED_RENEW_URL, null) ?: sp.getString(KEY_RENEW_URL, null)
+        val preservedSupport = sp.getString(KEY_CACHED_SUPPORT_URL, null) ?: sp.getString(KEY_SUPPORT_URL, null)
+        sp.edit()
+            .remove(KEY_SUB_URL)
+            .remove(KEY_ORIGIN)
+            .remove(KEY_TOKEN)
+            .remove(KEY_USERNAME)
+            .remove(KEY_DAYS_LEFT)
+            .remove(KEY_TOTAL_GB)
+            .remove(KEY_USED_BYTES)
+            .remove(KEY_EXPIRE_AT)
+            .remove(KEY_MAX_DEVICES)
+            .remove(KEY_SUB_ID)
+            .apply {
+                if (!preservedLink.isNullOrBlank()) putString(KEY_LAST_SUB_URL, preservedLink)
+                if (!preservedRenew.isNullOrBlank()) putString(KEY_CACHED_RENEW_URL, preservedRenew)
+                if (!preservedSupport.isNullOrBlank()) putString(KEY_CACHED_SUPPORT_URL, preservedSupport)
+            }
+            .apply()
+    }
+
     fun clear(context: Context) {
         val lang = if (isPersian(context)) "FA" else "EN"
         val dark = isDarkMode(context)
@@ -410,21 +506,51 @@ object GloryCloudflareClient {
                 null
             }
 
+            val rejectedSupportUrl = parseSupportUrl(json)
+            val rejectedRenewUrl = parseRenewUrl(json)
+
             if (code !in 200..299) {
+                val statusStr = json?.optString("status").orEmpty()
                 val reason = json?.optString("reason").orEmpty()
+                val quotaFlag = json?.optBoolean("quotaExceeded", false) == true
                 return if (reason.isNotBlank()) {
-                    GloryCheckResult.Rejected(reason)
+                    GloryCheckResult.Rejected(
+                        reason = reason,
+                        kind = classifyFailureKind(statusStr, reason, quotaFlag),
+                        renewUrl = rejectedRenewUrl,
+                        supportUrl = rejectedSupportUrl
+                    )
                 } else if (code == 403 || code == 404) {
-                    GloryCheckResult.Rejected("کد یا لینک اشتراک معتبر نیست یا مسدود شده است.")
+                    GloryCheckResult.Rejected(
+                        reason = "کد یا لینک اشتراک معتبر نیست، غیرفعال شده یا مسدود شده است.",
+                        kind = GloryCheckFailureKind.INVALID_LINK,
+                        renewUrl = rejectedRenewUrl,
+                        supportUrl = rejectedSupportUrl
+                    )
                 } else {
                     GloryCheckResult.NetworkError("HTTP $code")
                 }
             }
 
-            if (json == null || !json.optString("status").equals("ok", ignoreCase = true)) {
-                val reason = json?.optString("reason").orEmpty()
-                    .ifBlank { "پاسخ نامعتبر از سرور دریافت شد." }
-                return GloryCheckResult.Rejected(reason)
+            val statusStr = json?.optString("status").orEmpty()
+            if (json == null || !statusStr.equals("ok", ignoreCase = true)) {
+                val quotaFlag = json?.optBoolean("quotaExceeded", false) == true
+                val rawReason = json?.optString("reason").orEmpty()
+                val kind = classifyFailureKind(statusStr, rawReason, quotaFlag)
+                val resolvedReason = rawReason.ifBlank {
+                    when (kind) {
+                        GloryCheckFailureKind.QUOTA_EXCEEDED -> "📊 حجم اشتراک شما به پایان رسیده است."
+                        GloryCheckFailureKind.EXPIRED -> "⏳ اعتبار اشتراک شما به پایان رسیده است."
+                        GloryCheckFailureKind.BANNED -> "⛔ اشتراک شما مسدود یا غیرفعال شده است."
+                        else -> "پاسخ نامعتبر از سرور دریافت شد."
+                    }
+                }
+                return GloryCheckResult.Rejected(
+                    reason = resolvedReason,
+                    kind = kind,
+                    renewUrl = rejectedRenewUrl,
+                    supportUrl = rejectedSupportUrl
+                )
             }
 
             val subUrl = json.optString("subUrl").takeIf { it.startsWith("https://") }
@@ -470,9 +596,30 @@ object GloryCloudflareClient {
                 panelOrigin = parts.origin,
                 token = parts.token,
                 maxDevices = maxDevices,
-                supportUrl = parseSupportUrl(json),
-                renewUrl = parseRenewUrl(json)
+                supportUrl = rejectedSupportUrl,
+                renewUrl = rejectedRenewUrl
             )
+
+            // Client-side strict enforcement even if an older panel returned status="ok"
+            val nowMs = System.currentTimeMillis()
+            if (info.expireAt > 0L && nowMs > info.expireAt) {
+                return GloryCheckResult.Rejected(
+                    reason = "⏳ اعتبار اشتراک شما به پایان رسیده است.",
+                    kind = GloryCheckFailureKind.EXPIRED,
+                    renewUrl = rejectedRenewUrl,
+                    supportUrl = rejectedSupportUrl
+                )
+            }
+            val totalBytes = if (info.isUnlimitedQuota) 0L else (info.totalGB * 1_073_741_824.0).toLong()
+            if (!info.isUnlimitedQuota && totalBytes > 0L && info.usedBytes >= totalBytes) {
+                return GloryCheckResult.Rejected(
+                    reason = "📊 حجم اشتراک شما به پایان رسیده است.",
+                    kind = GloryCheckFailureKind.QUOTA_EXCEEDED,
+                    renewUrl = rejectedRenewUrl,
+                    supportUrl = rejectedSupportUrl
+                )
+            }
+
             GloryCheckResult.Ok(
                 info = info,
                 embeddedUpdate = parseAppUpdate(json),
@@ -482,6 +629,22 @@ object GloryCloudflareClient {
             GloryCheckResult.NetworkError(e.localizedMessage ?: "Connection failed")
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    private fun classifyFailureKind(status: String, reason: String, quotaFlag: Boolean): GloryCheckFailureKind {
+        if (quotaFlag || status.equals("quota_exceeded", ignoreCase = true)) {
+            return GloryCheckFailureKind.QUOTA_EXCEEDED
+        }
+        val combined = "$status $reason".lowercase(Locale.US)
+        return when {
+            combined.contains("حجم") || combined.contains("ترافیک") || combined.contains("quota") || combined.contains("traffic") ->
+                GloryCheckFailureKind.QUOTA_EXCEEDED
+            combined.contains("منقضی") || combined.contains("اعتبار") || combined.contains("expire") || combined.contains("پایان") ->
+                GloryCheckFailureKind.EXPIRED
+            combined.contains("مسدود") || combined.contains("غیرفعال") || combined.contains("ban") || combined.contains("suspend") || combined.contains("disabled") ->
+                GloryCheckFailureKind.BANNED
+            else -> GloryCheckFailureKind.INVALID_LINK
         }
     }
 
