@@ -247,13 +247,15 @@ public sealed class SingBoxCoreManager : IDisposable
                     }
 
                     // Start sing-box Wintun TUN chained into Xray SOCKS5 inbound
+                    var tunBypassServerIp = resolvedServerIp ?? (IPAddress.TryParse(node.Host?.Trim('[', ']'), out var literalIp) && literalIp.AddressFamily == AddressFamily.InterNetwork ? literalIp.ToString() : null);
                     var (tunOk, tunErr) = await StartSingBoxTunToXrayAsync(
                         singBoxExe: singBoxExe,
                         bypassIran: bypassIran,
                         splitMode: splitMode,
                         splitProcesses: _activeSplitProcesses,
                         discordVoiceBoost: discordVoiceBoost,
-                        physicalDnsIp: physicalDnsIp
+                        physicalDnsIp: physicalDnsIp,
+                        resolvedServerIp: tunBypassServerIp
                     );
 
                     if (!tunOk)
@@ -534,7 +536,8 @@ public sealed class SingBoxCoreManager : IDisposable
         SplitTunnelMode splitMode,
         IEnumerable<string> splitProcesses,
         bool discordVoiceBoost,
-        string physicalDnsIp)
+        string physicalDnsIp,
+        string? resolvedServerIp)
     {
         var configPath = Path.Combine(_runtimeDir, "active_tun_config.json");
         var configJson = SingBoxConfigBuilder.BuildTunToXrayJson(
@@ -548,6 +551,7 @@ public sealed class SingBoxCoreManager : IDisposable
             clashApiSecret: _clashSecret,
             mixedProxyPort: _mixedPort,
             physicalDnsIp: physicalDnsIp,
+            resolvedServerIp: resolvedServerIp,
             useRuleSets: true
         );
         await File.WriteAllTextAsync(configPath, configJson);
@@ -567,6 +571,7 @@ public sealed class SingBoxCoreManager : IDisposable
                 clashApiSecret: _clashSecret,
                 mixedProxyPort: _mixedPort,
                 physicalDnsIp: physicalDnsIp,
+                resolvedServerIp: resolvedServerIp,
                 useRuleSets: false
             );
             await File.WriteAllTextAsync(configPath, configJson);
@@ -1225,18 +1230,27 @@ public sealed class SingBoxCoreManager : IDisposable
             var addrs = await Dns.GetHostAddressesAsync(cleaned, AddressFamily.InterNetwork, cts.Token).ConfigureAwait(false);
             foreach (var addr in addrs)
             {
-                if (addr.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr))
+                if (addr.AddressFamily == AddressFamily.InterNetwork && IsPublicIpv4(addr))
                 {
-                    var str = addr.ToString();
-                    // Reject known Iranian ISP DNS-poisoned censor sinkhole range (10.10.34.x)
-                    if (str.StartsWith("10.10.34.", StringComparison.Ordinal)) continue;
-                    return str;
+                    return addr.ToString();
                 }
             }
         }
         catch { }
 
         return null;
+    }
+
+    private static bool IsPublicIpv4(IPAddress ip)
+    {
+        var b = ip.GetAddressBytes();
+        if (b[0] is 0 or 10 or 127) return false;
+        if (b[0] == 169 && b[1] == 254) return false;
+        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;
+        if (b[0] == 192 && b[1] == 168) return false;
+        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;
+        if (b[0] == 198 && b[1] is 18 or 19) return false;
+        return true;
     }
 
     private static int FindFreeLoopbackPort(int preferred)

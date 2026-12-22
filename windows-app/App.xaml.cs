@@ -10,6 +10,15 @@ public partial class App : System.Windows.Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        var verifyIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--verify-core-configs", StringComparison.OrdinalIgnoreCase));
+        if (verifyIdx >= 0)
+        {
+            var reportPath = verifyIdx + 1 < e.Args.Length ? e.Args[verifyIdx + 1] : null;
+            var code = Services.CoreSelfVerifier.Run(reportPath);
+            Environment.Exit(code);
+            return;
+        }
+
         base.OnStartup(e);
 
         _singleInstanceMutex = new Mutex(true, "Global\\GloryVPN_Desktop_SingleInstance_v2", out var isNew);

@@ -311,24 +311,28 @@ jobs:
           $coreDir = "windows-app/publish-win-x64/core"
           New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
 
-          # 1. Official XTLS/Xray-core Windows x64 (exact v2rayN / v2rayNG parity)
-          $xrayUrl = ""
+          # 1. Official XTLS/Xray-core v26 Windows x64 (pinned v26.12.22 for schema stability; exact v2rayN / v2rayNG parity)
+          $xrayPinnedUrl = "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-64.zip"
+          $downloadedXray = $false
           try {
+            Write-Host "Downloading pinned Xray-core v26.12.22 from $xrayPinnedUrl ..."
+            Invoke-WebRequest -Uri $xrayPinnedUrl -OutFile "xray.zip"
+            $downloadedXray = $true
+          } catch {
+            Write-Warning "Pinned Xray-core v26.12.22 download failed; falling back to latest Xray-core v26 release..."
+          }
+          if (-not $downloadedXray) {
             $xrayRel = Invoke-RestMethod -Uri "https://api.github.com/repos/XTLS/Xray-core/releases/latest" -Headers @{ "User-Agent" = "GloryVPN-CI" }
             $xrayAsset = $xrayRel.assets | Where-Object { $_.name -eq "Xray-windows-64.zip" } | Select-Object -First 1
-            if ($xrayAsset) { $xrayUrl = $xrayAsset.browser_download_url }
-          } catch {
-            Write-Warning "GitHub API lookup for latest Xray-core failed; using pinned stable fallback."
+            if (-not $xrayAsset) { throw "Xray-windows-64.zip asset not found in latest Xray-core release!" }
+            Write-Host "Downloading Xray-core from $($xrayAsset.browser_download_url) ..."
+            Invoke-WebRequest -Uri $xrayAsset.browser_download_url -OutFile "xray.zip"
           }
-          if ([string]::IsNullOrWhiteSpace($xrayUrl)) {
-            $xrayUrl = "https://github.com/XTLS/Xray-core/releases/download/v25.3.6/Xray-windows-64.zip"
-          }
-          Write-Host "Downloading Xray-core from $xrayUrl ..."
-          Invoke-WebRequest -Uri $xrayUrl -OutFile "xray.zip"
           Expand-Archive -Path "xray.zip" -DestinationPath "xray_tmp" -Force
           $xrayExe = Get-ChildItem -Path "xray_tmp" -Recurse -Filter "xray.exe" | Select-Object -First 1
           if (-not $xrayExe) { throw "xray.exe not found in Xray-windows-64.zip!" }
           Copy-Item $xrayExe.FullName -Destination "$coreDir/xray.exe" -Force
+          & "$coreDir/xray.exe" version
 
           # 2. Iran-optimized geoip.dat & geosite.dat for Xray-core (with Xray bundled fallback)
           try {
@@ -366,6 +370,19 @@ jobs:
           }
 
           Get-ChildItem $coreDir
+
+      - name: Verify Xray-core v26 & sing-box Configs (All Protocols)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "windows-app/publish-win-x64/GloryVPN.exe").Path
+          $report = Join-Path (Get-Location) "core_verify_report.txt"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--verify-core-configs", "`"$report`"" -Wait -PassThru -NoNewWindow
+          if (Test-Path $report) {
+            Get-Content $report
+          }
+          if ($proc.ExitCode -ne 0) {
+            throw "Core config self-verification failed with exit code $($proc.ExitCode)!"
+          }
 
       - name: Package Windows Portable ZIP (with portable.flag)
         shell: pwsh

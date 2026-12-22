@@ -113,6 +113,7 @@ public static class SingBoxConfigBuilder
         string clashApiSecret,
         int mixedProxyPort = 10828,
         string? physicalDnsIp = null,
+        string? resolvedServerIp = null,
         bool useRuleSets = true)
     {
         var socksOutbound = new Dictionary<string, object>
@@ -136,6 +137,7 @@ public static class SingBoxConfigBuilder
             mixedProxyPort: mixedProxyPort,
             proxyMode: WindowsProxyMode.Tun,
             physicalDnsIp: physicalDnsIp,
+            resolvedServerIp: resolvedServerIp,
             useRuleSets: useRuleSets
         );
     }
@@ -168,6 +170,7 @@ public static class SingBoxConfigBuilder
             mixedProxyPort: mixedProxyPort,
             proxyMode: proxyMode,
             physicalDnsIp: physicalDnsIp,
+            resolvedServerIp: resolvedServerIp,
             useRuleSets: useRuleSets
         );
     }
@@ -184,6 +187,7 @@ public static class SingBoxConfigBuilder
         int mixedProxyPort,
         WindowsProxyMode proxyMode,
         string? physicalDnsIp,
+        string? resolvedServerIp,
         bool useRuleSets)
     {
         var outbound = proxyOutbound;
@@ -346,6 +350,14 @@ public static class SingBoxConfigBuilder
         if (isTunMode)
         {
             // CRITICAL: Never loop xray.exe, GloryVPN.exe, or sing-box.exe back into GloryTUN!
+            if (IsValidIpv4(resolvedServerIp))
+            {
+                routeRules.Add(new Dictionary<string, object>
+                {
+                    ["ip_cidr"] = new[] { $"{resolvedServerIp!.Trim()}/32" },
+                    ["outbound"] = "direct"
+                });
+            }
             routeRules.Add(new Dictionary<string, object>
             {
                 ["process_name"] = new[] { "xray.exe", "GloryVPN.exe", "sing-box.exe" },

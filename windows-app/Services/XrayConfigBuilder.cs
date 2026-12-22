@@ -8,12 +8,25 @@ using GloryVpn.Windows.Models;
 namespace GloryVpn.Windows.Services;
 
 /// <summary>
-/// Builds an official Xray-core (v2rayN / v2rayNG parity) JSON configuration for Windows.
-/// Supports VLESS (TCP / xtls-rprx-vision / Reality / WS / gRPC / HTTPUpgrade / native XHTTP &amp; SplitHTTP),
-/// VMess, Trojan, and Shadowsocks identically to v2rayN and Android v2rayNG.
+/// Clean, from-scratch official Xray-core v26 (v26.12+) JSON configuration builder for Windows.
+/// Strictly implements modern Xray-core v26 schemas with zero legacy/removed fields:
+/// - Flat outbound `settings` for VLESS, VMess, Trojan, and Shadowsocks (no legacy `vnext`/`servers`)
+/// - Independent `wsSettings.host` (no deprecated `headers.Host`)
+/// - Modern `network: "raw"` / `rawSettings` for TCP transport
+/// - Full native `xhttpSettings` (including optional JSON `extra` parameter), `grpcSettings`, `httpupgradeSettings`, `kcpSettings`
+/// - Modern `tlsSettings` (no removed `allowInsecure`; supports `pinnedPeerCertSha256` / `verifyPeerCertByName`)
+/// - Full `realitySettings` (including optional `mldsa65Verify`)
+/// - Simplified `api.listen` for StatsService (no legacy `dokodemo-door` inbound)
+/// - Anti-poisoning TCP-over-proxy DNS (`tcp://1.1.1.1`, `tcp://8.8.8.8`) + direct physical NIC DNS for server host &amp; Iran sites
 /// </summary>
 public static class XrayConfigBuilder
 {
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private static readonly string[] BuiltInIranDomains =
     [
         "domain:ir",
@@ -70,11 +83,11 @@ public static class XrayConfigBuilder
 
     public static bool SupportsXray(ServerNode node)
     {
-        var raw = (node.RawUri ?? string.Empty).Trim().ToLowerInvariant();
-        return raw.StartsWith("vless://", StringComparison.Ordinal) ||
-               raw.StartsWith("vmess://", StringComparison.Ordinal) ||
-               raw.StartsWith("trojan://", StringComparison.Ordinal) ||
-               raw.StartsWith("ss://", StringComparison.Ordinal);
+        var raw = (node.RawUri ?? string.Empty).Trim();
+        return raw.StartsWith("vless://", StringComparison.OrdinalIgnoreCase) ||
+               raw.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase) ||
+               raw.StartsWith("trojan://", StringComparison.OrdinalIgnoreCase) ||
+               raw.StartsWith("ss://", StringComparison.OrdinalIgnoreCase);
     }
 
     public static string BuildJson(
@@ -91,86 +104,12 @@ public static class XrayConfigBuilder
         var proxyOutbound = BuildProxyOutbound(node, resolvedServerIp);
         var hasGeoIp = useGeoAssets && File.Exists(Path.Combine(coreDir, "geoip.dat"));
         var hasGeoSite = useGeoAssets && File.Exists(Path.Combine(coreDir, "geosite.dat"));
-        var localDnsIp = IsValidIpv4(physicalDnsIp) ? physicalDnsIp!.Trim() : "223.5.5.5";
+        var localDnsIp = IsValidDnsIpv4(physicalDnsIp) ? physicalDnsIp!.Trim() : "223.5.5.5";
 
-        var dnsServers = new List<object>
-        {
-            "tcp://1.1.1.1",
-            "tcp://8.8.8.8"
-        };
-
-        var directDnsDomains = new List<string>();
-        var serverHostClean = (node.Host ?? string.Empty).Trim().Trim('[', ']');
-        if (!string.IsNullOrWhiteSpace(serverHostClean) && !IPAddress.TryParse(serverHostClean, out _))
-        {
-            directDnsDomains.Add($"full:{serverHostClean}");
-        }
-        if (bypassIran)
-        {
-            if (hasGeoSite) directDnsDomains.Add("geosite:category-ir");
-            directDnsDomains.AddRange(BuiltInIranDomains);
-        }
-        if (directDnsDomains.Count > 0)
-        {
-            dnsServers.Add(new Dictionary<string, object>
-            {
-                ["address"] = localDnsIp,
-                ["domains"] = directDnsDomains,
-                ["skipFallback"] = true
-            });
-        }
-        dnsServers.Add("localhost");
-
-        var routingRules = new List<object>
-        {
-            new Dictionary<string, object>
-            {
-                ["type"] = "field",
-                ["inboundTag"] = new[] { "api-in" },
-                ["outboundTag"] = "api"
-            },
-            new Dictionary<string, object>
-            {
-                ["type"] = "field",
-                ["ip"] = new[] { localDnsIp },
-                ["outboundTag"] = "direct"
-            },
-            new Dictionary<string, object>
-            {
-                ["type"] = "field",
-                ["ip"] = hasGeoIp ? new[] { "geoip:private" } : PrivateIpCidrs,
-                ["outboundTag"] = "direct"
-            }
-        };
-
-        if (bypassIran)
-        {
-            var iranDomains = new List<string>(BuiltInIranDomains);
-            if (hasGeoSite) iranDomains.Insert(0, "geosite:category-ir");
-            routingRules.Add(new Dictionary<string, object>
-            {
-                ["type"] = "field",
-                ["domain"] = iranDomains,
-                ["outboundTag"] = "direct"
-            });
-
-            if (hasGeoIp)
-            {
-                routingRules.Add(new Dictionary<string, object>
-                {
-                    ["type"] = "field",
-                    ["ip"] = new[] { "geoip:ir" },
-                    ["outboundTag"] = "direct"
-                });
-            }
-        }
-
-        var sniffing = new Dictionary<string, object>
-        {
-            ["enabled"] = true,
-            ["destOverride"] = new[] { "http", "tls", "quic" },
-            ["routeOnly"] = false
-        };
+        var dns = BuildDnsSection(node, localDnsIp, bypassIran, hasGeoSite);
+        var inbounds = BuildInboundsSection(socksPort, httpPort);
+        var outbounds = BuildOutboundsSection(proxyOutbound);
+        var routing = BuildRoutingSection(localDnsIp, bypassIran, hasGeoIp, hasGeoSite);
 
         var config = new Dictionary<string, object>
         {
@@ -182,6 +121,7 @@ public static class XrayConfigBuilder
             ["api"] = new Dictionary<string, object>
             {
                 ["tag"] = "api",
+                ["listen"] = $"127.0.0.1:{apiPort}",
                 ["services"] = new[] { "StatsService" }
             },
             ["policy"] = new Dictionary<string, object>
@@ -202,154 +142,236 @@ public static class XrayConfigBuilder
                     ["statsOutboundDownlink"] = true
                 }
             },
-            ["dns"] = new Dictionary<string, object>
+            ["dns"] = dns,
+            ["inbounds"] = inbounds,
+            ["outbounds"] = outbounds,
+            ["routing"] = routing
+        };
+
+        return JsonSerializer.Serialize(config, SerializerOptions);
+    }
+
+    private static Dictionary<string, object> BuildDnsSection(
+        ServerNode node,
+        string localDnsIp,
+        bool bypassIran,
+        bool hasGeoSite)
+    {
+        var dnsServers = new List<object>
+        {
+            "tcp://1.1.1.1",
+            "tcp://8.8.8.8"
+        };
+
+        var directDnsDomains = new List<string>();
+        var serverHostClean = (node.Host ?? string.Empty).Trim().Trim('[', ']');
+        if (!string.IsNullOrWhiteSpace(serverHostClean) && !IPAddress.TryParse(serverHostClean, out _))
+        {
+            directDnsDomains.Add($"full:{serverHostClean}");
+        }
+
+        if (bypassIran)
+        {
+            if (hasGeoSite) directDnsDomains.Add("geosite:category-ir");
+            directDnsDomains.AddRange(BuiltInIranDomains);
+        }
+
+        if (directDnsDomains.Count > 0)
+        {
+            dnsServers.Add(new Dictionary<string, object>
             {
-                ["servers"] = dnsServers,
-                ["queryStrategy"] = "UseIPv4"
+                ["address"] = localDnsIp,
+                ["domains"] = directDnsDomains,
+                ["skipFallback"] = true
+            });
+        }
+
+        dnsServers.Add("localhost");
+
+        return new Dictionary<string, object>
+        {
+            ["servers"] = dnsServers,
+            ["queryStrategy"] = "UseIPv4"
+        };
+    }
+
+    private static List<object> BuildInboundsSection(int socksPort, int httpPort)
+    {
+        var sniffing = new Dictionary<string, object>
+        {
+            ["enabled"] = true,
+            ["destOverride"] = new[] { "http", "tls", "quic" },
+            ["routeOnly"] = false
+        };
+
+        return
+        [
+            new Dictionary<string, object>
+            {
+                ["tag"] = "socks-in",
+                ["listen"] = "127.0.0.1",
+                ["port"] = socksPort,
+                ["protocol"] = "socks",
+                ["settings"] = new Dictionary<string, object>
+                {
+                    ["auth"] = "noauth",
+                    ["udp"] = true,
+                    ["userLevel"] = 0
+                },
+                ["sniffing"] = sniffing
             },
-            ["inbounds"] = new List<object>
+            new Dictionary<string, object>
             {
-                new Dictionary<string, object>
+                ["tag"] = "http-in",
+                ["listen"] = "127.0.0.1",
+                ["port"] = httpPort,
+                ["protocol"] = "http",
+                ["settings"] = new Dictionary<string, object>
                 {
-                    ["tag"] = "socks-in",
-                    ["listen"] = "127.0.0.1",
-                    ["port"] = socksPort,
-                    ["protocol"] = "socks",
-                    ["settings"] = new Dictionary<string, object>
-                    {
-                        ["auth"] = "noauth",
-                        ["udp"] = true,
-                        ["userLevel"] = 0
-                    },
-                    ["sniffing"] = sniffing
+                    ["userLevel"] = 0
                 },
-                new Dictionary<string, object>
+                ["sniffing"] = sniffing
+            }
+        ];
+    }
+
+    private static List<object> BuildOutboundsSection(Dictionary<string, object> proxyOutbound)
+    {
+        return
+        [
+            proxyOutbound,
+            new Dictionary<string, object>
+            {
+                ["tag"] = "direct",
+                ["protocol"] = "freedom",
+                ["settings"] = new Dictionary<string, object>
                 {
-                    ["tag"] = "http-in",
-                    ["listen"] = "127.0.0.1",
-                    ["port"] = httpPort,
-                    ["protocol"] = "http",
-                    ["settings"] = new Dictionary<string, object>
-                    {
-                        ["userLevel"] = 0
-                    },
-                    ["sniffing"] = sniffing
-                },
-                new Dictionary<string, object>
-                {
-                    ["tag"] = "api-in",
-                    ["listen"] = "127.0.0.1",
-                    ["port"] = apiPort,
-                    ["protocol"] = "dokodemo-door",
-                    ["settings"] = new Dictionary<string, object>
-                    {
-                        ["address"] = "127.0.0.1"
-                    }
+                    ["domainStrategy"] = "UseIPv4"
                 }
             },
-            ["outbounds"] = new List<object>
+            new Dictionary<string, object>
             {
-                proxyOutbound,
-                new Dictionary<string, object>
-                {
-                    ["tag"] = "direct",
-                    ["protocol"] = "freedom",
-                    ["settings"] = new Dictionary<string, object>
-                    {
-                        ["domainStrategy"] = "UseIPv4"
-                    }
-                },
-                new Dictionary<string, object>
-                {
-                    ["tag"] = "block",
-                    ["protocol"] = "blackhole",
-                    ["settings"] = new Dictionary<string, object>()
-                }
+                ["tag"] = "block",
+                ["protocol"] = "blackhole",
+                ["settings"] = new Dictionary<string, object>()
+            }
+        ];
+    }
+
+    private static Dictionary<string, object> BuildRoutingSection(
+        string localDnsIp,
+        bool bypassIran,
+        bool hasGeoIp,
+        bool hasGeoSite)
+    {
+        var rules = new List<object>
+        {
+            new Dictionary<string, object>
+            {
+                ["type"] = "field",
+                ["ip"] = new[] { localDnsIp },
+                ["outboundTag"] = "direct"
             },
-            ["routing"] = new Dictionary<string, object>
+            new Dictionary<string, object>
             {
-                ["domainStrategy"] = bypassIran ? "IPIfNonMatch" : "AsIs",
-                ["rules"] = routingRules
+                ["type"] = "field",
+                ["ip"] = hasGeoIp ? new[] { "geoip:private" } : PrivateIpCidrs,
+                ["outboundTag"] = "direct"
             }
         };
 
-        return JsonSerializer.Serialize(config, new JsonSerializerOptions
+        if (bypassIran)
         {
-            WriteIndented = true,
-            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-        });
+            var iranDomains = new List<string>(BuiltInIranDomains);
+            if (hasGeoSite) iranDomains.Insert(0, "geosite:category-ir");
+            rules.Add(new Dictionary<string, object>
+            {
+                ["type"] = "field",
+                ["domain"] = iranDomains,
+                ["outboundTag"] = "direct"
+            });
+
+            if (hasGeoIp)
+            {
+                rules.Add(new Dictionary<string, object>
+                {
+                    ["type"] = "field",
+                    ["ip"] = new[] { "geoip:ir" },
+                    ["outboundTag"] = "direct"
+                });
+            }
+        }
+
+        return new Dictionary<string, object>
+        {
+            ["domainStrategy"] = bypassIran ? "IPIfNonMatch" : "AsIs",
+            ["rules"] = rules
+        };
     }
 
     private static Dictionary<string, object> BuildProxyOutbound(ServerNode node, string? resolvedServerIp)
     {
-        var uriStr = node.RawUri.Trim();
-        var lower = uriStr.ToLowerInvariant();
-        if (lower.StartsWith("vless://", StringComparison.Ordinal)) return BuildVlessOutbound(uriStr, resolvedServerIp);
-        if (lower.StartsWith("trojan://", StringComparison.Ordinal)) return BuildTrojanOutbound(uriStr, resolvedServerIp);
-        if (lower.StartsWith("vmess://", StringComparison.Ordinal)) return BuildVmessOutbound(uriStr, resolvedServerIp);
-        if (lower.StartsWith("ss://", StringComparison.Ordinal)) return BuildShadowsocksOutbound(uriStr, resolvedServerIp);
-        throw new NotSupportedException($"Protocol not supported by Xray: {node.Protocol}");
+        var uriStr = (node.RawUri ?? string.Empty).Trim();
+        if (uriStr.StartsWith("vless://", StringComparison.OrdinalIgnoreCase))
+            return BuildVlessOutbound(uriStr, resolvedServerIp);
+        if (uriStr.StartsWith("trojan://", StringComparison.OrdinalIgnoreCase))
+            return BuildTrojanOutbound(uriStr, resolvedServerIp);
+        if (uriStr.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase))
+            return BuildVmessOutbound(uriStr, resolvedServerIp);
+        if (uriStr.StartsWith("ss://", StringComparison.OrdinalIgnoreCase))
+            return BuildShadowsocksOutbound(uriStr, resolvedServerIp);
+
+        throw new NotSupportedException($"Protocol not supported by Xray-core: {node.Protocol}");
     }
 
-    private static string ResolveConnectAddress(string originalHost, string? resolvedServerIp)
-    {
-        if (IsValidIpv4(resolvedServerIp) && !IPAddress.TryParse(originalHost, out _))
-        {
-            return resolvedServerIp!.Trim();
-        }
-        return originalHost;
-    }
-
-    private static string StripFragment(string uriStr)
-    {
-        var idx = uriStr.IndexOf('#');
-        return idx >= 0 ? uriStr[..idx] : uriStr;
-    }
-
+    /// <summary>
+    /// Xray-core v26 flat VLESS outbound settings (no legacy `vnext` / `users` wrapper).
+    /// </summary>
     private static Dictionary<string, object> BuildVlessOutbound(string uriStr, string? resolvedServerIp)
     {
         var uri = new Uri(StripFragment(uriStr));
         var qs = ProxyLinkParser.ParseQuery(uri.Query);
-        var uuid = Uri.UnescapeDataString(uri.UserInfo);
+        var uuid = Uri.UnescapeDataString(uri.UserInfo).Trim();
         var originalHost = uri.Host.Trim('[', ']');
         var connectHost = ResolveConnectAddress(originalHost, resolvedServerIp);
         var port = uri.Port > 0 ? uri.Port : 443;
 
         var encryption = qs.GetValueOrDefault("encryption", "none").Trim();
         if (string.IsNullOrWhiteSpace(encryption)) encryption = "none";
+
+        var network = NormalizeNetwork(qs.GetValueOrDefault("type", "raw"));
+        var security = NormalizeSecurity(qs.GetValueOrDefault("security", "none"), defaultSecurity: "none");
         var flow = qs.GetValueOrDefault("flow", string.Empty).Trim();
 
-        var userObj = new Dictionary<string, object>
+        var settings = new Dictionary<string, object>
         {
+            ["address"] = connectHost,
+            ["port"] = port,
             ["id"] = uuid,
-            ["encryption"] = encryption,
-            ["level"] = 0
+            ["encryption"] = encryption
         };
-        if (!string.IsNullOrWhiteSpace(flow) && !string.Equals(flow, "none", StringComparison.OrdinalIgnoreCase))
+
+        // XTLS Vision flow is only valid on RAW/TCP + TLS or REALITY
+        if (!string.IsNullOrWhiteSpace(flow) &&
+            !string.Equals(flow, "none", StringComparison.OrdinalIgnoreCase) &&
+            network == "raw" &&
+            security is "tls" or "reality")
         {
-            userObj["flow"] = flow;
+            settings["flow"] = flow;
         }
 
         return new Dictionary<string, object>
         {
             ["tag"] = "proxy",
             ["protocol"] = "vless",
-            ["settings"] = new Dictionary<string, object>
-            {
-                ["vnext"] = new[]
-                {
-                    new Dictionary<string, object>
-                    {
-                        ["address"] = connectHost,
-                        ["port"] = port,
-                        ["users"] = new[] { userObj }
-                    }
-                }
-            },
+            ["settings"] = settings,
             ["streamSettings"] = BuildStreamSettings(qs, originalHost, defaultSecurity: "none")
         };
     }
 
+    /// <summary>
+    /// Xray-core v26 flat Trojan outbound settings (no legacy `servers` wrapper).
+    /// </summary>
     private static Dictionary<string, object> BuildTrojanOutbound(string uriStr, string? resolvedServerIp)
     {
         var uri = new Uri(StripFragment(uriStr));
@@ -359,46 +381,52 @@ public static class XrayConfigBuilder
         var connectHost = ResolveConnectAddress(originalHost, resolvedServerIp);
         var port = uri.Port > 0 ? uri.Port : 443;
 
+        var settings = new Dictionary<string, object>
+        {
+            ["address"] = connectHost,
+            ["port"] = port,
+            ["password"] = password
+        };
+
         return new Dictionary<string, object>
         {
             ["tag"] = "proxy",
             ["protocol"] = "trojan",
-            ["settings"] = new Dictionary<string, object>
-            {
-                ["servers"] = new[]
-                {
-                    new Dictionary<string, object>
-                    {
-                        ["address"] = connectHost,
-                        ["port"] = port,
-                        ["password"] = password,
-                        ["level"] = 0
-                    }
-                }
-            },
+            ["settings"] = settings,
             ["streamSettings"] = BuildStreamSettings(qs, originalHost, defaultSecurity: "tls")
         };
     }
 
+    /// <summary>
+    /// Xray-core v26 flat VMess outbound settings (no legacy `vnext` / `users` wrapper, AEAD cipher enforced).
+    /// </summary>
     private static Dictionary<string, object> BuildVmessOutbound(string uriStr, string? resolvedServerIp)
     {
         var payload = uriStr["vmess://".Length..].Trim();
         var json = ProxyLinkParser.DecodeBase64Flexible(payload)
-            ?? throw new InvalidOperationException("Invalid VMess payload");
+            ?? throw new InvalidOperationException("Invalid VMess base64 payload");
+
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
         string GetS(string k, string def = "") =>
-            root.TryGetProperty(k, out var v) ? (v.ValueKind == JsonValueKind.String ? (v.GetString() ?? def) : v.ToString()) : def;
+            root.TryGetProperty(k, out var v)
+                ? (v.ValueKind == JsonValueKind.String ? (v.GetString() ?? def) : v.ToString())
+                : def;
 
         var originalHost = GetS("add").Trim();
         var connectHost = ResolveConnectAddress(originalHost, resolvedServerIp);
         var port = int.TryParse(GetS("port", "443"), out var p) && p > 0 ? p : 443;
         var uuid = GetS("id").Trim();
-        var aid = int.TryParse(GetS("aid", "0"), out var a) ? a : 0;
-        var scy = GetS("scy", "auto").Trim();
-        if (string.IsNullOrWhiteSpace(scy)) scy = "auto";
-        var net = GetS("net", "tcp").Trim().ToLowerInvariant();
+
+        // Xray v26 forbids unencrypted VMess ciphers ("none", "zero", "plain")
+        var scy = GetS("scy", "auto").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(scy) || scy is "none" or "zero" or "plain")
+        {
+            scy = "auto";
+        }
+
+        var net = GetS("net", "raw").Trim().ToLowerInvariant();
         var headerType = GetS("type", "none").Trim().ToLowerInvariant();
         var tlsVal = GetS("tls").Trim().ToLowerInvariant();
 
@@ -412,39 +440,29 @@ public static class XrayConfigBuilder
             ["security"] = tlsVal == "tls" ? "tls" : "none",
             ["sni"] = GetS("sni"),
             ["fp"] = GetS("fp"),
-            ["alpn"] = GetS("alpn"),
-            ["allowInsecure"] = tlsVal == "tls" ? "1" : "0"
+            ["alpn"] = GetS("alpn")
+        };
+
+        var settings = new Dictionary<string, object>
+        {
+            ["address"] = connectHost,
+            ["port"] = port,
+            ["id"] = uuid,
+            ["security"] = scy
         };
 
         return new Dictionary<string, object>
         {
             ["tag"] = "proxy",
             ["protocol"] = "vmess",
-            ["settings"] = new Dictionary<string, object>
-            {
-                ["vnext"] = new[]
-                {
-                    new Dictionary<string, object>
-                    {
-                        ["address"] = connectHost,
-                        ["port"] = port,
-                        ["users"] = new[]
-                        {
-                            new Dictionary<string, object>
-                            {
-                                ["id"] = uuid,
-                                ["alterId"] = aid,
-                                ["security"] = scy,
-                                ["level"] = 0
-                            }
-                        }
-                    }
-                }
-            },
+            ["settings"] = settings,
             ["streamSettings"] = BuildStreamSettings(qs, originalHost, defaultSecurity: "none")
         };
     }
 
+    /// <summary>
+    /// Xray-core v26 flat Shadowsocks outbound settings (no legacy `servers` wrapper).
+    /// </summary>
     private static Dictionary<string, object> BuildShadowsocksOutbound(string uriStr, string? resolvedServerIp)
     {
         var withoutScheme = uriStr["ss://".Length..];
@@ -470,7 +488,7 @@ public static class XrayConfigBuilder
 
             var colon = decodedUser.IndexOf(':');
             if (colon <= 0) throw new InvalidOperationException("Invalid Shadowsocks credentials");
-            method = decodedUser[..colon];
+            method = decodedUser[..colon].Trim();
             password = decodedUser[(colon + 1)..];
         }
         else
@@ -478,12 +496,14 @@ public static class XrayConfigBuilder
             var decoded = ProxyLinkParser.DecodeBase64Flexible(mainPart)
                 ?? throw new InvalidOperationException("Invalid Shadowsocks base64");
             var atIdx = decoded.LastIndexOf('@');
+            if (atIdx <= 0) throw new InvalidOperationException("Invalid Shadowsocks URI");
             var userPart = decoded[..atIdx];
             var hostPort = decoded[(atIdx + 1)..];
             if (!ProxyLinkParser.TrySplitHostPort(hostPort, out originalHost, out port))
                 throw new InvalidOperationException("Invalid Shadowsocks host:port");
             var colon = userPart.IndexOf(':');
-            method = userPart[..colon];
+            if (colon <= 0) throw new InvalidOperationException("Invalid Shadowsocks credentials");
+            method = userPart[..colon].Trim();
             password = userPart[(colon + 1)..];
         }
 
@@ -494,18 +514,11 @@ public static class XrayConfigBuilder
             ["protocol"] = "shadowsocks",
             ["settings"] = new Dictionary<string, object>
             {
-                ["servers"] = new[]
-                {
-                    new Dictionary<string, object>
-                    {
-                        ["address"] = connectHost,
-                        ["port"] = port,
-                        ["method"] = method,
-                        ["password"] = password,
-                        ["uot"] = true,
-                        ["level"] = 0
-                    }
-                }
+                ["address"] = connectHost,
+                ["port"] = port,
+                ["method"] = method,
+                ["password"] = password,
+                ["uot"] = true
             }
         };
     }
@@ -515,21 +528,8 @@ public static class XrayConfigBuilder
         string originalHost,
         string defaultSecurity)
     {
-        var rawType = qs.GetValueOrDefault("type", "tcp").Trim().ToLowerInvariant();
-        var network = rawType switch
-        {
-            "" or "raw" or "tcp" => "tcp",
-            "ws" => "ws",
-            "grpc" => "grpc",
-            "httpupgrade" => "httpupgrade",
-            "xhttp" or "splithttp" => "xhttp",
-            "h2" or "http" => "h2",
-            "kcp" => "kcp",
-            _ => "tcp"
-        };
-
-        var security = qs.GetValueOrDefault("security", defaultSecurity).Trim().ToLowerInvariant();
-        if (security is not ("tls" or "reality")) security = "none";
+        var network = NormalizeNetwork(qs.GetValueOrDefault("type", "raw"));
+        var security = NormalizeSecurity(qs.GetValueOrDefault("security", defaultSecurity), defaultSecurity);
 
         var stream = new Dictionary<string, object>
         {
@@ -539,7 +539,10 @@ public static class XrayConfigBuilder
 
         var headerHost = qs.GetValueOrDefault("host", string.Empty).Trim();
         var sni = qs.GetValueOrDefault("sni", string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(sni)) sni = !string.IsNullOrWhiteSpace(headerHost) ? headerHost : originalHost;
+        if (string.IsNullOrWhiteSpace(sni))
+        {
+            sni = !string.IsNullOrWhiteSpace(headerHost) ? headerHost : originalHost;
+        }
         if (string.IsNullOrWhiteSpace(headerHost))
         {
             if (!string.IsNullOrWhiteSpace(sni) && !IPAddress.TryParse(sni, out _)) headerHost = sni;
@@ -549,15 +552,12 @@ public static class XrayConfigBuilder
         var path = qs.GetValueOrDefault("path", "/");
         if (string.IsNullOrWhiteSpace(path)) path = "/";
 
+        // --- Security layer (TLS / REALITY) ---
         if (security == "tls")
         {
-            var insecureRaw = qs.GetValueOrDefault("allowInsecure", qs.GetValueOrDefault("insecure", "0")).Trim();
-            var allowInsecure = insecureRaw == "1" || string.Equals(insecureRaw, "true", StringComparison.OrdinalIgnoreCase);
-
             var tls = new Dictionary<string, object>
             {
-                ["serverName"] = sni,
-                ["allowInsecure"] = allowInsecure
+                ["serverName"] = sni
             };
 
             var fp = NormalizeXrayFingerprint(qs.GetValueOrDefault("fp", string.Empty));
@@ -566,17 +566,35 @@ public static class XrayConfigBuilder
                 tls["fingerprint"] = fp;
             }
 
-            if (network is "ws" or "httpupgrade")
+            // Xray v26 certificate pinning / verification overrides (replaces removed allowInsecure)
+            var pcs = qs.GetValueOrDefault("pcs", string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(pcs))
             {
+                tls["pinnedPeerCertSha256"] = pcs;
+            }
+            var vcn = qs.GetValueOrDefault("vcn", string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(vcn))
+            {
+                tls["verifyPeerCertByName"] = vcn;
+            }
+
+            var alpnRaw = qs.GetValueOrDefault("alpn", string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(alpnRaw))
+            {
+                var parsedAlpn = alpnRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (parsedAlpn.Length > 0)
+                {
+                    tls["alpn"] = parsedAlpn;
+                }
+            }
+            else if (network is "ws" or "httpupgrade")
+            {
+                // WebSocket / HTTPUpgrade over TLS requires HTTP/1.1 ALPN for 101 Upgrade on CDNs
                 tls["alpn"] = new[] { "http/1.1" };
             }
-            else
+            else if (network == "grpc")
             {
-                var alpn = qs.GetValueOrDefault("alpn", string.Empty);
-                if (!string.IsNullOrWhiteSpace(alpn))
-                {
-                    tls["alpn"] = alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                }
+                tls["alpn"] = new[] { "h2" };
             }
 
             stream["tlsSettings"] = tls;
@@ -594,19 +612,28 @@ public static class XrayConfigBuilder
                 ["shortId"] = qs.GetValueOrDefault("sid", string.Empty).Trim(),
                 ["spiderX"] = qs.GetValueOrDefault("spx", "/").Trim()
             };
+
+            var pqv = qs.GetValueOrDefault("pqv", string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(pqv))
+            {
+                reality["mldsa65Verify"] = pqv;
+            }
+
             stream["realitySettings"] = reality;
         }
 
+        // --- Transport layer ---
         switch (network)
         {
-            case "tcp":
+            case "raw":
                 var headerType = qs.GetValueOrDefault("headerType", "none").Trim().ToLowerInvariant();
                 if (headerType == "http")
                 {
                     var hostArr = !string.IsNullOrWhiteSpace(headerHost)
                         ? headerHost.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         : new[] { originalHost };
-                    stream["tcpSettings"] = new Dictionary<string, object>
+
+                    stream["rawSettings"] = new Dictionary<string, object>
                     {
                         ["header"] = new Dictionary<string, object>
                         {
@@ -621,7 +648,7 @@ public static class XrayConfigBuilder
                                     ["Host"] = hostArr,
                                     ["User-Agent"] = new[]
                                     {
-                                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                                     },
                                     ["Accept-Encoding"] = new[] { "gzip, deflate" },
                                     ["Connection"] = new[] { "keep-alive" },
@@ -634,6 +661,7 @@ public static class XrayConfigBuilder
                 break;
 
             case "ws":
+                // Xray v26: use independent `host` directly (NEVER `headers.Host`)
                 var ws = new Dictionary<string, object>
                 {
                     ["path"] = path
@@ -641,9 +669,39 @@ public static class XrayConfigBuilder
                 if (!string.IsNullOrWhiteSpace(headerHost))
                 {
                     ws["host"] = headerHost;
-                    ws["headers"] = new Dictionary<string, string> { ["Host"] = headerHost };
                 }
                 stream["wsSettings"] = ws;
+                break;
+
+            case "xhttp":
+                var mode = qs.GetValueOrDefault("mode", "auto").Trim();
+                if (string.IsNullOrWhiteSpace(mode)) mode = "auto";
+                var xhttp = new Dictionary<string, object>
+                {
+                    ["path"] = path,
+                    ["mode"] = mode
+                };
+                if (!string.IsNullOrWhiteSpace(headerHost))
+                {
+                    xhttp["host"] = headerHost;
+                }
+                var extraRaw = qs.GetValueOrDefault("extra", string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(extraRaw) && extraRaw.StartsWith('{'))
+                {
+                    try
+                    {
+                        using var extraDoc = JsonDocument.Parse(extraRaw);
+                        if (extraDoc.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            xhttp["extra"] = extraDoc.RootElement.Clone();
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore malformed extra JSON cleanly
+                    }
+                }
+                stream["xhttpSettings"] = xhttp;
                 break;
 
             case "grpc":
@@ -654,7 +712,10 @@ public static class XrayConfigBuilder
                     ["multiMode"] = string.Equals(qs.GetValueOrDefault("mode", string.Empty), "multi", StringComparison.OrdinalIgnoreCase)
                 };
                 var authority = qs.GetValueOrDefault("authority", string.Empty).Trim();
-                if (!string.IsNullOrWhiteSpace(authority)) grpc["authority"] = authority;
+                if (!string.IsNullOrWhiteSpace(authority))
+                {
+                    grpc["authority"] = authority;
+                }
                 stream["grpcSettings"] = grpc;
                 break;
 
@@ -663,30 +724,11 @@ public static class XrayConfigBuilder
                 {
                     ["path"] = path
                 };
-                if (!string.IsNullOrWhiteSpace(headerHost)) hu["host"] = headerHost;
-                stream["httpupgradeSettings"] = hu;
-                break;
-
-            case "xhttp":
-                var xhttp = new Dictionary<string, object>
-                {
-                    ["path"] = path,
-                    ["mode"] = qs.GetValueOrDefault("mode", "auto").Trim()
-                };
-                if (!string.IsNullOrWhiteSpace(headerHost)) xhttp["host"] = headerHost;
-                stream["xhttpSettings"] = xhttp;
-                break;
-
-            case "h2":
-                var h2 = new Dictionary<string, object>
-                {
-                    ["path"] = path
-                };
                 if (!string.IsNullOrWhiteSpace(headerHost))
                 {
-                    h2["host"] = headerHost.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    hu["host"] = headerHost;
                 }
-                stream["httpSettings"] = h2;
+                stream["httpupgradeSettings"] = hu;
                 break;
 
             case "kcp":
@@ -698,12 +740,51 @@ public static class XrayConfigBuilder
                     }
                 };
                 var seed = qs.GetValueOrDefault("seed", string.Empty).Trim();
-                if (!string.IsNullOrWhiteSpace(seed)) kcp["seed"] = seed;
+                if (!string.IsNullOrWhiteSpace(seed))
+                {
+                    kcp["seed"] = seed;
+                }
                 stream["kcpSettings"] = kcp;
                 break;
         }
 
         return stream;
+    }
+
+    private static string NormalizeNetwork(string rawType)
+    {
+        return (rawType ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "" or "raw" or "tcp" => "raw",
+            "ws" or "websocket" => "ws",
+            "xhttp" or "splithttp" => "xhttp",
+            "grpc" => "grpc",
+            "httpupgrade" => "httpupgrade",
+            "kcp" or "mkcp" => "kcp",
+            _ => "raw"
+        };
+    }
+
+    private static string NormalizeSecurity(string rawSecurity, string defaultSecurity)
+    {
+        var sec = (rawSecurity ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(sec)) sec = defaultSecurity;
+        return sec is "tls" or "reality" ? sec : "none";
+    }
+
+    private static string ResolveConnectAddress(string originalHost, string? resolvedServerIp)
+    {
+        if (IsValidPublicIpv4(resolvedServerIp) && !IPAddress.TryParse(originalHost, out _))
+        {
+            return resolvedServerIp!.Trim();
+        }
+        return originalHost;
+    }
+
+    private static string StripFragment(string uriStr)
+    {
+        var idx = uriStr.IndexOf('#');
+        return idx >= 0 ? uriStr[..idx] : uriStr;
     }
 
     private static string NormalizeXrayFingerprint(string raw)
@@ -717,11 +798,27 @@ public static class XrayConfigBuilder
         };
     }
 
-    private static bool IsValidIpv4(string? candidate)
+    private static bool IsValidDnsIpv4(string? candidate)
     {
         if (string.IsNullOrWhiteSpace(candidate)) return false;
         return IPAddress.TryParse(candidate.Trim(), out var ip) &&
                ip.AddressFamily == AddressFamily.InterNetwork &&
-               !IPAddress.IsLoopback(ip);
+               !IPAddress.IsLoopback(ip) &&
+               !ip.Equals(IPAddress.Any);
+    }
+
+    private static bool IsValidPublicIpv4(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        if (!IPAddress.TryParse(candidate.Trim(), out var ip) || ip.AddressFamily != AddressFamily.InterNetwork)
+            return false;
+        var b = ip.GetAddressBytes();
+        if (b[0] is 0 or 10 or 127) return false;
+        if (b[0] == 169 && b[1] == 254) return false;
+        if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;
+        if (b[0] == 192 && b[1] == 168) return false;
+        if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;
+        if (b[0] == 198 && b[1] is 18 or 19) return false;
+        return true;
     }
 }
