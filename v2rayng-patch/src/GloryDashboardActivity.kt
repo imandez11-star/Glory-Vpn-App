@@ -1214,9 +1214,9 @@ class GloryDashboardActivity : ComponentActivity() {
                 is GloryCheckResult.Rejected -> {
                     GlorySessionPrefs.saveLastLinkAndUrls(
                         context = this,
-                        subUrl = sub.subUrl,
-                        renewUrl = res.renewUrl ?: sub.renewUrl,
-                        supportUrl = res.supportUrl ?: sub.supportUrl
+                        subUrl = currentSub.subUrl,
+                        renewUrl = res.renewUrl ?: currentSub.renewUrl,
+                        supportUrl = res.supportUrl ?: currentSub.supportUrl
                     )
                     val bestRenew = GlorySessionPrefs.getBestRenewUrl(this, res.renewUrl, res.supportUrl)
                     GlorySubscriptionBridge.clearActiveSessionKeepLink(this)
