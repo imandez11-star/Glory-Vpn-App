@@ -12,6 +12,8 @@ namespace GloryVpn.Windows.Services;
 /// </summary>
 public static class CoreSelfVerifier
 {
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     public static int Run(string? reportPath = null)
     {
         var sb = new StringBuilder();
@@ -77,7 +79,7 @@ public static class CoreSelfVerifier
                     useGeoAssets: true
                 );
                 var cfgPath = Path.Combine(tempDir, $"{name}.json");
-                File.WriteAllText(cfgPath, cfgJson, Encoding.UTF8);
+                File.WriteAllText(cfgPath, cfgJson, Utf8NoBom);
 
                 var (ok, outText) = RunProcess(xrayExe, $"run -test -c \"{cfgPath}\"", coreDir);
                 if (ok)
@@ -107,7 +109,7 @@ public static class CoreSelfVerifier
                 useRuleSets: true
             );
             var tunPath = Path.Combine(tempDir, "tun_to_xray.json");
-            File.WriteAllText(tunPath, tunJson, Encoding.UTF8);
+            File.WriteAllText(tunPath, tunJson, Utf8NoBom);
             var (tunOk, tunOut) = RunProcess(singBoxExe, $"check -c \"{tunPath}\"", coreDir);
             if (tunOk)
             {
@@ -169,7 +171,7 @@ public static class CoreSelfVerifier
             {
                 var dir = Path.GetDirectoryName(Path.GetFullPath(reportPath));
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(reportPath, content, Encoding.UTF8);
+                File.WriteAllText(reportPath, content, Utf8NoBom);
             }
             catch { }
         }
