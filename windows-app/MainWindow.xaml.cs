@@ -8,6 +8,8 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using GloryVpn.Windows.Models;
@@ -19,6 +21,8 @@ namespace GloryVpn.Windows;
 
 public partial class MainWindow : Window
 {
+    private const int SparklineCapacity = 36;
+
     private readonly GloryStateStore _store;
     private readonly GloryCloudflareClient _api;
     private readonly SingBoxCoreManager _core;
@@ -26,9 +30,14 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim _vpnOpLock = new(1, 1);
 
     private PersistedState _state;
+    private readonly List<ServerNode> _allServers = new();
     private readonly ObservableCollection<ServerNode> _servers = new();
     private readonly ObservableCollection<AppSplitItem> _filteredApps = new();
+    private readonly ObservableCollection<DomainRuleItem> _domainRules = new();
+    private readonly ObservableCollection<SplitActivityEntry> _splitActivity = new();
     private readonly ObservableCollection<LogEntry> _logs = new();
+    private readonly Queue<long> _downHistory = new();
+    private readonly Queue<long> _upHistory = new();
     private List<AppSplitItem> _allScannedApps = new();
 
     private WinForms.NotifyIcon? _trayIcon;
@@ -41,6 +50,8 @@ public partial class MainWindow : Window
     private bool _isDeviceLimitBlocked;
     private bool _isExplicitExit;
     private bool _offlineSentWhileHidden;
+    private bool _isSplitDomainTabActive;
+    private UIElement _activePage;
     private DateTimeOffset _connectedSinceUtc;
     private long _sessionTrafficBytes;
     private long _lastUsageSyncMs;
@@ -65,28 +76,34 @@ public partial class MainWindow : Window
     public MainWindow(bool startMinimized)
     {
         InitializeComponent();
+        _activePage = HomePage;
 
         _store = new GloryStateStore();
         _api = new GloryCloudflareClient();
         _core = new SingBoxCoreManager(_store.DataDirectory);
         _core.CleanupStaleSystemProxyOnStartup();
         _state = _store.Load();
+        _state.DirectDomains ??= new List<string>();
+        _state.ProxyDomains ??= new List<string>();
+        _state.SplitProcesses ??= new List<string>();
 
         var ver = Assembly.GetExecutingAssembly().GetName().Version;
         _appVersion = ver != null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v2.0.0";
         _isPortable = File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "portable.flag"));
         var portableTag = _isPortable ? "Portable" : "Installed";
-        LoginVersionText.Text = $"{_appVersion} • {portableTag}";
-        DrawerVersionText.Text = $"Glory VPN {_appVersion} • Windows ({portableTag})";
-        SettingsVersionValue.Text = $"{_appVersion} ({portableTag})";
+        LoginVersionText.Text = $"{_appVersion} • {portableTag} • Xray v26";
+        SidebarVersionText.Text = $"Glory VPN {_appVersion} ({portableTag})";
+        SettingsVersionValue.Text = $"{_appVersion} ({portableTag}) • Xray-core v26 • System Proxy";
 
         ServersListControl.ItemsSource = _servers;
         SplitAppsListControl.ItemsSource = _filteredApps;
+        DomainRulesListControl.ItemsSource = _domainRules;
+        SplitActivityListControl.ItemsSource = _splitActivity;
         LogsListControl.ItemsSource = _logs;
 
-        // CRITICAL CRASH FIX: Always use non-blocking BeginInvoke (NEVER synchronous Invoke!)
         _core.LogReceived += (msg, lvl) => Dispatcher.BeginInvoke(() => AppendLog("CORE", msg, lvl));
         _core.CoreExited += reason => Dispatcher.BeginInvoke(() => OnCoreUnexpectedExit(reason));
+        _core.SplitActivityChanged += () => Dispatcher.BeginInvoke(RefreshSplitActivityUi);
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _tickTimer.Tick += async (_, _) =>
@@ -100,10 +117,13 @@ public partial class MainWindow : Window
         App.ApplyTheme(_state.IsDark);
         ApplyLanguageStrings();
         SyncSettingsTogglesToUi();
-        UpdateProxyModeButtons();
+        RefreshDomainRulesList();
+        UpdateSplitNavBadge();
+        UpdateSplitTabVisuals();
+        UpdateLocalPortsUi();
         SetupSystemTray();
 
-        AppendLog("APP", $"Glory VPN Windows {_appVersion} ({portableTag}) initialized", LogLevel.Info);
+        AppendLog("APP", $"Glory VPN Windows {_appVersion} ({portableTag}) initialized [Xray v26 System Proxy + Smart PID Splitter]", LogLevel.Info);
 
         Loaded += async (_, _) =>
         {
@@ -177,7 +197,6 @@ public partial class MainWindow : Window
         if (_trayIcon == null) return;
         try
         {
-            // Strip surrogate emoji characters and clamp cleanly to <= 58 chars (NotifyIcon max is 63)
             var sb = new StringBuilder(60);
             foreach (var ch in text)
             {
@@ -321,7 +340,6 @@ public partial class MainWindow : Window
         _offlineSentWhileHidden = true;
         try
         {
-            // Run on thread-pool thread so the WPF UI SynchronizationContext can NEVER deadlock on exit
             var task = Task.Run(async () =>
             {
                 using var cts = new CancellationTokenSource(2500);
@@ -347,8 +365,8 @@ public partial class MainWindow : Window
         if (_maxDevices > 0)
         {
             parts.Add(_state.IsPersian
-                ? GloryJalaliCalendar.ToPersianDigits($"دستگاه‌های آنلاین: {_onlineCount} از {_maxDevices}")
-                : $"Online devices: {_onlineCount}/{_maxDevices}");
+                ? GloryJalaliCalendar.ToPersianDigits($"دستگاه‌ها: {_onlineCount} از {_maxDevices}")
+                : $"Devices: {_onlineCount}/{_maxDevices}");
         }
         else if (_onlineCount > 0)
         {
@@ -363,17 +381,13 @@ public partial class MainWindow : Window
 
         if (parts.Count > 0)
         {
-            DrawerPresenceText.Text = string.Join("  •  ", parts);
-            DrawerPresenceText.Visibility = Visibility.Visible;
+            SidebarPresenceText.Text = string.Join("  •  ", parts);
+            SidebarPresenceBadge.Visibility = Visibility.Visible;
         }
         else
         {
-            DrawerPresenceText.Visibility = Visibility.Collapsed;
+            SidebarPresenceBadge.Visibility = Visibility.Collapsed;
         }
-
-        DrawerManageDevicesBtn.Visibility = (_onlineCount > 0 || _maxDevices > 0 || (_lastPresenceResult?.ActiveDevices.Count ?? 0) > 0)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
     }
 
     private void ShowDeviceLimitModal(PresenceResult res, bool isBlockedMode)
@@ -427,7 +441,6 @@ public partial class MainWindow : Window
 
     private async void OpenManageDevices_Click(object sender, RoutedEventArgs e)
     {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
         var res = _lastPresenceResult;
         if (res != null)
         {
@@ -453,6 +466,10 @@ public partial class MainWindow : Window
             _isDeviceLimitBlocked = !fresh.Allowed;
             UpdatePresenceBadge();
             ShowDeviceLimitModal(fresh, isBlockedMode: !fresh.Allowed);
+        }
+        else if (res == null)
+        {
+            ShowBanner(_state.IsPersian ? "دریافت لیست دستگاه‌های آنلاین ممکن نشد." : "Could not fetch active devices.", isError: true);
         }
     }
 
@@ -633,7 +650,6 @@ public partial class MainWindow : Window
 
     private async void CheckUpdateManual_Click(object sender, RoutedEventArgs e)
     {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
         await CheckServerMetaAsync(null, null, userInitiated: true);
     }
 
@@ -678,7 +694,6 @@ public partial class MainWindow : Window
             UpdateProgressStatus.Text = _state.IsPersian ? "دانلود کامل شد! در حال اجرای نصب‌کننده..." : "Download complete! Launching installer...";
             AppendLog("UPDATE", $"Downloaded update to {targetFile}", LogLevel.Success);
 
-            // Disconnect cleanly & notify panel offline before launching installer
             await DisconnectAsync(sendOfflinePresence: true);
 
             if (isZip)
@@ -711,7 +726,6 @@ public partial class MainWindow : Window
     private void ShowOneTimeAnnouncement(ServerAnnouncementInfo announcement)
     {
         _activeAnnouncement = announcement;
-        // Mark as seen immediately so it is guaranteed NEVER to repeat on next launch
         if (!_state.SeenAnnouncementIds.Contains(announcement.Id, StringComparer.Ordinal))
         {
             _state.SeenAnnouncementIds.Add(announcement.Id);
@@ -767,7 +781,7 @@ public partial class MainWindow : Window
     private void DismissAnnouncement_Click(object sender, RoutedEventArgs e) =>
         AnnouncementModalOverlay.Visibility = Visibility.Collapsed;
 
-    // ==================== SESSION & CLOUDFLARE PANEL ====================
+    // ==================== PRE-ENTRY ONLINE LOGIN & CLOUDFLARE PANEL ====================
 
     private async Task BootstrapSessionAsync()
     {
@@ -781,7 +795,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Strict pre-entry gate: ALWAYS stay on LoginView until online verification succeeds!
         LoginLinkBox.Text = savedUrl.Trim();
         ShowLoginView();
         await VerifyAndSignInAsync(savedUrl.Trim(), isAutoBootstrap: true);
@@ -850,7 +863,6 @@ public partial class MainWindow : Window
                 return;
             }
 
-            // Always persist the user's link so it is NEVER lost on offline/expiry/quota errors
             if (!string.Equals(_state.LastSubscriptionUrl, parts.CanonicalSubUrl, StringComparison.OrdinalIgnoreCase))
             {
                 _state.LastSubscriptionUrl = parts.CanonicalSubUrl;
@@ -889,7 +901,7 @@ public partial class MainWindow : Window
                 LoadServersIntoUi(_state.CachedServers);
                 ShowDashboardView();
                 UpdateSubscriptionWidgets();
-                AppendLog("AUTH", $"Verified online as {res.Subscription.Username} ({_servers.Count} servers)", LogLevel.Success);
+                AppendLog("AUTH", $"Verified online as {res.Subscription.Username} ({_allServers.Count} servers)", LogLevel.Success);
 
                 _offlineSentWhileHidden = false;
                 _ = ReportPresenceAsync("online");
@@ -909,7 +921,6 @@ public partial class MainWindow : Window
                     _state.CachedRenewUrl = res.RenewUrl!;
                 if (GloryCloudflareClient.IsSafeHttpsPublicUrl(res.SupportUrl))
                     _state.CachedSupportUrl = res.SupportUrl!;
-                // Clear active servers/session ONLY — NEVER erase LastSubscriptionUrl or LoginLinkBox!
                 _state.Subscription = null;
                 _state.CachedServers.Clear();
                 _store.Save(_state);
@@ -924,7 +935,6 @@ public partial class MainWindow : Window
             }
             else
             {
-                // Strict offline block: NEVER enter dashboard offline; stay on Login with link intact!
                 AppendLog("AUTH", $"Online verification failed (offline/network): {res.ErrorMessage}", LogLevel.Warn);
                 LoginLinkBox.Text = parts.CanonicalSubUrl;
                 ShowLoginView();
@@ -1033,7 +1043,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== CRASH-FREE CONNECTION & TUN CORE ====================
+    // ==================== CONNECTION (PURE XRAY v26 SYSTEM PROXY + SMART PID SPLITTER) ====================
 
     private async void ConnectToggle_Click(object sender, RoutedEventArgs e) => await ToggleConnectionAsync();
 
@@ -1057,17 +1067,17 @@ public partial class MainWindow : Window
 
     private async Task ConnectBestServerAsync()
     {
-        if (_servers.Count == 0) return;
+        if (_allServers.Count == 0) return;
         _state.AutoBestServer = true;
         _store.Save(_state);
 
-        if (_servers.All(s => !s.PingMs.HasValue || s.PingMs.Value < 0))
+        if (_allServers.All(s => !s.PingMs.HasValue || s.PingMs.Value < 0))
         {
             await TestAllPingsAsync(autoSelectFastest: true);
         }
 
-        var fastest = _servers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault()
-                      ?? _servers.FirstOrDefault();
+        var fastest = _allServers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault()
+                      ?? _allServers.FirstOrDefault();
         if (fastest == null) return;
 
         SelectServer(fastest);
@@ -1080,7 +1090,6 @@ public partial class MainWindow : Window
         await _vpnOpLock.WaitAsync();
         try
         {
-            // Local quota pre-check
             if (_state.Subscription is { IsUnlimitedQuota: false } sub)
             {
                 var effective = sub.UsedBytes + _state.PendingTxBytes + _state.PendingRxBytes;
@@ -1091,7 +1100,6 @@ public partial class MainWindow : Window
                 }
             }
 
-            // Skip blocking presence round-trip when rapidly switching between servers while already connected
             if (!_isConnected || _offlineSentWhileHidden)
             {
                 _offlineSentWhileHidden = false;
@@ -1102,6 +1110,7 @@ public partial class MainWindow : Window
             _tickTimer.Stop();
             _isConnecting = true;
             _isConnected = false;
+            ResetSparklineHistory();
             UpdateConnectionUi();
             AppendLog("VPN", $"Connecting to {node.Remark} [{node.Protocol}/{node.Network}/{node.Security}]...", LogLevel.Info);
 
@@ -1110,8 +1119,8 @@ public partial class MainWindow : Window
                 bypassIran: _state.BypassIran,
                 splitMode: _state.SplitMode,
                 splitProcesses: _state.SplitProcesses,
-                discordVoiceBoost: _state.DiscordVoiceBoost,
-                proxyMode: _state.ProxyMode
+                directDomains: _state.DirectDomains,
+                proxyDomains: _state.ProxyDomains
             );
 
             _isConnecting = false;
@@ -1121,17 +1130,11 @@ public partial class MainWindow : Window
                 _connectedSinceUtc = DateTimeOffset.UtcNow;
                 _sessionTrafficBytes = 0;
                 _tickTimer.Start();
-                if (_core.DidAutoFallback && !string.IsNullOrWhiteSpace(_core.AutoFallbackNotice))
-                {
-                    ShowBanner(_core.AutoFallbackNotice!, isError: false);
-                }
-                else
-                {
-                    DismissBanner();
-                }
+                DismissBanner();
+                UpdateLocalPortsUi();
                 UpdateConnectionUi();
+                RefreshSplitActivityUi();
 
-                // Notify panel that VPN is actively connected + verify real end-to-end tunnel latency
                 _ = ReportPresenceAsync("online", forceShowLimitModal: false);
                 _ = VerifyRealTunnelConnectivityAsync(node);
             }
@@ -1158,41 +1161,20 @@ public partial class MainWindow : Window
 
     private async Task VerifyRealTunnelConnectivityAsync(ServerNode node)
     {
-        await Task.Delay(1200);
+        await Task.Delay(1000);
         if (!_isConnected) return;
         var (delay, probeErr) = await _core.TestRealTunnelDelayAsync();
         if (!_isConnected) return;
 
         if (delay > 0)
         {
-            AppendLog("TEST", $"Real tunnel check OK -> {node.Remark} [{_core.ActiveEngineLabel}] ({delay} ms)", LogLevel.Success);
+            AppendLog("TEST", $"Real proxy check OK -> {node.Remark} ({delay} ms)", LogLevel.Success);
             ConnServerSubtitle.Text = $"{node.Remark}  •  ✓ {delay} ms";
             return;
         }
 
-        // If TUN failed to pass traffic while underlying Xray/proxy works, auto-fallback to System Proxy!
-        if (_core.ActiveProxyMode == WindowsProxyMode.Tun)
-        {
-            var (fallbackOk, fallbackNotice) = await _core.FallbackToSystemProxyIfTunAsync();
-            if (fallbackOk && _isConnected)
-            {
-                UpdateConnectionUi();
-                if (!string.IsNullOrWhiteSpace(fallbackNotice))
-                {
-                    ShowBanner(fallbackNotice, isError: false);
-                }
-                var (retryDelay, _) = await _core.TestRealTunnelDelayAsync();
-                if (retryDelay > 0 && _isConnected)
-                {
-                    AppendLog("TEST", $"Fallback System Proxy check OK -> {node.Remark} ({retryDelay} ms)", LogLevel.Success);
-                    ConnServerSubtitle.Text = $"{node.Remark}  •  ✓ {retryDelay} ms";
-                    return;
-                }
-            }
-        }
-
         var reasonSuffix = string.IsNullOrWhiteSpace(probeErr) ? string.Empty : $" ({probeErr})";
-        AppendLog("TEST", $"Tunnel started but no internet response from {node.Remark}{reasonSuffix}", LogLevel.Warn);
+        AppendLog("TEST", $"Proxy started but no internet response from {node.Remark}{reasonSuffix}", LogLevel.Warn);
         ShowBanner(_state.IsPersian
             ? $"اتصال به «{node.Remark}» برقرار شد ولی پاسخی از اینترنت نیامد{reasonSuffix}. سرور دیگری را امتحان کنید یا بخش لاگ را ببینید."
             : $"Connected to {node.Remark}, but remote server did not respond{reasonSuffix}.", isError: true);
@@ -1209,9 +1191,11 @@ public partial class MainWindow : Window
             DownSpeedText.Text = "0 B/s";
             UpSpeedText.Text = "0 B/s";
             TimerValueText.Text = _state.IsPersian ? "۰۰:۰۰:۰۰" : "00:00:00";
+            ResetSparklineHistory();
             UpdateConnectionUi();
 
             await _core.StopAsync();
+            RefreshSplitActivityUi();
             AppendLog("VPN", "Disconnected cleanly", LogLevel.Info);
 
             _ = SyncPendingTrafficToPanelAsync(force: true);
@@ -1232,6 +1216,7 @@ public partial class MainWindow : Window
         _tickTimer.Stop();
         _isConnected = false;
         _isConnecting = false;
+        ResetSparklineHistory();
         UpdateConnectionUi();
         if (!string.IsNullOrWhiteSpace(reason))
         {
@@ -1242,7 +1227,57 @@ public partial class MainWindow : Window
         _ = ReportPresenceAsync("offline", forceShowLimitModal: false);
     }
 
-    // ==================== 1-SECOND TICK, HEARTBEAT & CLOUDFLARE FREE KV-FRIENDLY TRAFFIC SYNC ====================
+    // ==================== 1-SECOND TELEMETRY, SPARKLINE & CLOUDFLARE USAGE SYNC ====================
+
+    private void ResetSparklineHistory()
+    {
+        _downHistory.Clear();
+        _upHistory.Clear();
+        for (var i = 0; i < SparklineCapacity; i++)
+        {
+            _downHistory.Enqueue(0);
+            _upHistory.Enqueue(0);
+        }
+        RenderSparklines();
+    }
+
+    private void PushSparklineSample(long downBps, long upBps)
+    {
+        _downHistory.Enqueue(Math.Max(0, downBps));
+        _upHistory.Enqueue(Math.Max(0, upBps));
+        while (_downHistory.Count > SparklineCapacity) _downHistory.Dequeue();
+        while (_upHistory.Count > SparklineCapacity) _upHistory.Dequeue();
+        RenderSparklines();
+    }
+
+    private void RenderSparklines()
+    {
+        try
+        {
+            var width = SpeedSparklineCanvas.ActualWidth > 20 ? SpeedSparklineCanvas.ActualWidth : 316.0;
+            var height = SpeedSparklineCanvas.ActualHeight > 10 ? SpeedSparklineCanvas.ActualHeight : 40.0;
+            var maxVal = Math.Max(4096L, Math.Max(_downHistory.DefaultIfEmpty(0).Max(), _upHistory.DefaultIfEmpty(0).Max()));
+
+            System.Windows.Media.PointCollection BuildPts(Queue<long> series)
+            {
+                var arr = series.ToArray();
+                var pts = new System.Windows.Media.PointCollection(arr.Length);
+                if (arr.Length < 2) return pts;
+                var stepX = width / (arr.Length - 1);
+                for (var i = 0; i < arr.Length; i++)
+                {
+                    var norm = Math.Clamp((double)arr[i] / maxVal, 0.0, 1.0);
+                    var y = height - 3.0 - (norm * (height - 8.0));
+                    pts.Add(new System.Windows.Point(i * stepX, y));
+                }
+                return pts;
+            }
+
+            DownSparkline.Points = BuildPts(_downHistory);
+            UpSparkline.Points = BuildPts(_upHistory);
+        }
+        catch { }
+    }
 
     private async Task OnSecondTickAsync()
     {
@@ -1254,6 +1289,7 @@ public partial class MainWindow : Window
         var sample = await _core.SampleTrafficAsync();
         DownSpeedText.Text = GloryJalaliCalendar.FormatSpeed(sample.DownloadBytesPerSec, _state.IsPersian);
         UpSpeedText.Text = GloryJalaliCalendar.FormatSpeed(sample.UploadBytesPerSec, _state.IsPersian);
+        PushSparklineSample(sample.DownloadBytesPerSec, sample.UploadBytesPerSec);
 
         if (sample.ProxyDeltaTxBytes > 0 || sample.ProxyDeltaRxBytes > 0)
         {
@@ -1270,7 +1306,6 @@ public partial class MainWindow : Window
             }
         }
 
-        // Local 1-second quota cutoff (ZERO KV writes!)
         if (_state.Subscription is { IsUnlimitedQuota: false } sub)
         {
             var effectiveUsed = sub.UsedBytes + _state.PendingTxBytes + _state.PendingRxBytes;
@@ -1285,14 +1320,11 @@ public partial class MainWindow : Window
         }
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
-        // Presence heartbeat every 4 minutes while connected
         if (now - _lastPresenceMs >= 4L * 60_000L)
         {
             _ = ReportPresenceAsync("heartbeat", forceShowLimitModal: true);
         }
 
-        // Cloudflare Free KV-friendly traffic batching
         var pendingTotal = _state.PendingTxBytes + _state.PendingRxBytes;
         var isUnlimited = _state.Subscription?.IsUnlimitedQuota ?? true;
         var minIntervalMs = isUnlimited ? 30L * 60_000L : 15L * 60_000L;
@@ -1370,24 +1402,24 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== AUTO-PING & PIN FAVORITE SERVERS ====================
+    // ==================== AUTO-PING, SEARCH & PIN FAVORITE SERVERS ====================
 
     private async void PingAll_Click(object sender, RoutedEventArgs e) => await TestAllPingsAsync(autoSelectFastest: false);
 
     private async Task TestAllPingsAsync(bool autoSelectFastest)
     {
-        if (_isTestingPings || _servers.Count == 0) return;
+        if (_isTestingPings || _allServers.Count == 0) return;
         _isTestingPings = true;
         PingAllBtn.IsEnabled = false;
         _pingCts?.Cancel();
         _pingCts?.Dispose();
         _pingCts = new CancellationTokenSource();
         var ct = _pingCts.Token;
-        AppendLog("PING", $"Testing latency for {_servers.Count} servers...", LogLevel.Info);
+        AppendLog("PING", $"Testing latency for {_allServers.Count} servers...", LogLevel.Info);
 
         try
         {
-            var snapshot = _servers.ToList();
+            var snapshot = _allServers.ToList();
             foreach (var s in snapshot) s.IsTesting = true;
 
             using var sem = new SemaphoreSlim(8);
@@ -1417,7 +1449,7 @@ public partial class MainWindow : Window
                 SortServersByPinnedAndPing();
                 if (autoSelectFastest && !_isConnected)
                 {
-                    var fastest = _servers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault();
+                    var fastest = _allServers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault();
                     if (fastest != null) SelectServer(fastest);
                 }
 
@@ -1457,53 +1489,72 @@ public partial class MainWindow : Window
     private void LoadServersIntoUi(List<ServerNode> nodes)
     {
         var pinnedSet = new HashSet<string>(_state.PinnedServerKeys, StringComparer.OrdinalIgnoreCase);
-        _servers.Clear();
+        _allServers.Clear();
         foreach (var n in nodes)
         {
             n.IsPinned = pinnedSet.Contains(n.PinKey);
             n.IsSelected = n.Id == _state.SelectedServerId;
-            _servers.Add(n);
+            _allServers.Add(n);
         }
-        if (_servers.Count > 0 && _servers.All(s => !s.IsSelected))
+        if (_allServers.Count > 0 && _allServers.All(s => !s.IsSelected))
         {
-            _servers[0].IsSelected = true;
-            _state.SelectedServerId = _servers[0].Id;
+            _allServers[0].IsSelected = true;
+            _state.SelectedServerId = _allServers[0].Id;
         }
         SortServersByPinnedAndPing();
         ServersCountText.Text = _state.IsPersian
-            ? GloryJalaliCalendar.ToPersianDigits(_servers.Count.ToString())
-            : _servers.Count.ToString();
+            ? GloryJalaliCalendar.ToPersianDigits(_allServers.Count.ToString())
+            : _allServers.Count.ToString();
         UpdateBestServerCard();
         UpdateConnectionUi();
     }
 
     private void SortServersByPinnedAndPing()
     {
-        var sorted = _servers
+        var sorted = _allServers
             .OrderByDescending(s => s.IsPinned)
             .ThenBy(s => s.PingMs is > 0 ? 0 : (s.PingMs == null ? 1 : 2))
             .ThenBy(s => s.PingMs is > 0 ? s.PingMs.Value : int.MaxValue)
             .ToList();
 
         var fastestId = sorted.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault()?.Id;
-        _servers.Clear();
+        _allServers.Clear();
         foreach (var s in sorted)
         {
             s.IsFastest = fastestId != null && s.Id == fastestId;
-            _servers.Add(s);
+            _allServers.Add(s);
+        }
+        FilterServersList();
+    }
+
+    private void FilterServersList()
+    {
+        var q = (ServerSearchBox?.Text ?? string.Empty).Trim();
+        _servers.Clear();
+        foreach (var s in _allServers)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                s.Remark.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                s.Protocol.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                s.Network.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                _servers.Add(s);
+            }
         }
     }
 
+    private void ServerSearchBox_TextChanged(object sender, TextChangedEventArgs e) => FilterServersList();
+
     private void SelectServer(ServerNode node)
     {
-        foreach (var s in _servers) s.IsSelected = s.Id == node.Id;
+        foreach (var s in _allServers) s.IsSelected = s.Id == node.Id;
         _state.SelectedServerId = node.Id;
         _store.Save(_state);
         UpdateConnectionUi();
     }
 
     private ServerNode? GetSelectedServer() =>
-        _servers.FirstOrDefault(s => s.IsSelected) ?? _servers.FirstOrDefault();
+        _allServers.FirstOrDefault(s => s.IsSelected) ?? _allServers.FirstOrDefault();
 
     private async void ServerRow_Click(object sender, MouseButtonEventArgs e)
     {
@@ -1545,7 +1596,36 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== PRO SPLIT TUNNELING (DISCORD VOICE + GO LIVE + TELEGRAM) ====================
+    // ==================== DUAL-LAYER SPLIT TUNNELING (APPS PID + DOMAINS/SITES) ====================
+
+    private void SwitchSplitTabApps_Click(object sender, RoutedEventArgs e)
+    {
+        _isSplitDomainTabActive = false;
+        UpdateSplitTabVisuals();
+    }
+
+    private void SwitchSplitTabDomains_Click(object sender, RoutedEventArgs e)
+    {
+        _isSplitDomainTabActive = true;
+        RefreshDomainRulesList();
+        UpdateSplitTabVisuals();
+    }
+
+    private void UpdateSplitTabVisuals()
+    {
+        SplitAppsPanel.Visibility = _isSplitDomainTabActive ? Visibility.Collapsed : Visibility.Visible;
+        SplitDomainsPanel.Visibility = _isSplitDomainTabActive ? Visibility.Visible : Visibility.Collapsed;
+
+        var activeBg = (System.Windows.Media.Brush)FindResource("CyanSoftBrush");
+        var activeFg = (System.Windows.Media.Brush)FindResource("CyanBrush");
+        var inactiveBg = System.Windows.Media.Brushes.Transparent;
+        var inactiveFg = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
+
+        SplitTabAppsBtn.Background = !_isSplitDomainTabActive ? activeBg : inactiveBg;
+        SplitTabAppsBtn.Foreground = !_isSplitDomainTabActive ? activeFg : inactiveFg;
+        SplitTabDomainsBtn.Background = _isSplitDomainTabActive ? activeBg : inactiveBg;
+        SplitTabDomainsBtn.Foreground = _isSplitDomainTabActive ? activeFg : inactiveFg;
+    }
 
     private async void LoadSplitTunnelApps()
     {
@@ -1554,6 +1634,7 @@ public partial class MainWindow : Window
         try
         {
             UpdateSplitModeButtons();
+            RefreshSplitActivityUi();
             var selectedCopy = _state.SplitProcesses.ToList();
             var scanned = await Task.Run(() => WindowsAppScanner.ScanApps(selectedCopy));
             _allScannedApps = scanned;
@@ -1586,9 +1667,9 @@ public partial class MainWindow : Window
 
     private void SplitSearchBox_TextChanged(object sender, TextChangedEventArgs e) => FilterSplitApps();
 
-    private void SplitAppItemToggle_Click(object sender, RoutedEventArgs e) => SaveSelectedSplitProcesses();
+    private void SplitAppItemToggle_Click(object sender, RoutedEventArgs e) => SaveAndHotReloadSplitApps();
 
-    private void SaveSelectedSplitProcesses()
+    private void SaveAndHotReloadSplitApps()
     {
         _state.SplitProcesses = _allScannedApps
             .Where(a => a.IsSelected)
@@ -1596,78 +1677,83 @@ public partial class MainWindow : Window
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         _store.Save(_state);
+        _core.UpdateSplitAppsLive(_state.SplitMode, _state.SplitProcesses);
+        UpdateSplitNavBadge();
     }
 
-    private void SetSplitModeOff_Click(object sender, RoutedEventArgs e)
-    {
-        _state.SplitMode = SplitTunnelMode.Off;
-        _store.Save(_state);
-        UpdateSplitModeButtons();
-    }
+    private void SetSplitModeOff_Click(object sender, RoutedEventArgs e) => SetSplitMode(SplitTunnelMode.Off);
+    private void SetSplitModeBypass_Click(object sender, RoutedEventArgs e) => SetSplitMode(SplitTunnelMode.BypassSelected);
+    private void SetSplitModeProxy_Click(object sender, RoutedEventArgs e) => SetSplitMode(SplitTunnelMode.ProxySelected);
 
-    private void SetSplitModeProxy_Click(object sender, RoutedEventArgs e)
+    private void SetSplitMode(SplitTunnelMode mode)
     {
-        _state.SplitMode = SplitTunnelMode.ProxySelected;
+        _state.SplitMode = mode;
         _store.Save(_state);
+        _core.UpdateSplitAppsLive(_state.SplitMode, _state.SplitProcesses);
         UpdateSplitModeButtons();
-    }
-
-    private void SetSplitModeBypass_Click(object sender, RoutedEventArgs e)
-    {
-        _state.SplitMode = SplitTunnelMode.BypassSelected;
-        _store.Save(_state);
-        UpdateSplitModeButtons();
+        UpdateSplitNavBadge();
+        AppendLog("SPLIT", $"Per-app Split Mode switched live -> {mode} ({_state.SplitProcesses.Count} apps)", LogLevel.Info);
     }
 
     private void UpdateSplitModeButtons()
     {
-        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var cyanSoft = (System.Windows.Media.Brush)FindResource("CyanSoftBrush");
+        var cyan = (System.Windows.Media.Brush)FindResource("CyanBrush");
         var elevated = (System.Windows.Media.Brush)FindResource("ElevatedBrush");
-        var white = System.Windows.Media.Brushes.White;
+        var border = (System.Windows.Media.Brush)FindResource("BorderBrushTheme");
         var primary = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush");
 
         void StyleBtn(System.Windows.Controls.Button btn, bool active)
         {
-            btn.Background = active ? accent : elevated;
-            btn.Foreground = active ? white : primary;
+            btn.Background = active ? cyanSoft : elevated;
+            btn.BorderBrush = active ? cyan : border;
+            btn.Foreground = active ? cyan : primary;
         }
 
         StyleBtn(SplitModeOffBtn, _state.SplitMode == SplitTunnelMode.Off);
-        StyleBtn(SplitModeProxyBtn, _state.SplitMode == SplitTunnelMode.ProxySelected);
         StyleBtn(SplitModeBypassBtn, _state.SplitMode == SplitTunnelMode.BypassSelected);
+        StyleBtn(SplitModeProxyBtn, _state.SplitMode == SplitTunnelMode.ProxySelected);
     }
 
-    private void DiscordBoostToggle_Click(object sender, RoutedEventArgs e)
+    private void UpdateSplitNavBadge()
     {
-        _state.DiscordVoiceBoost = DiscordBoostToggle.IsChecked == true;
-        _store.Save(_state);
+        var hasCustomDomains = (_state.DirectDomains?.Count ?? 0) + (_state.ProxyDomains?.Count ?? 0) > 0;
+        var active = _state.SplitMode != SplitTunnelMode.Off || hasCustomDomains;
+        NavSplitStateText.Text = active ? "ON" : "OFF";
+        NavSplitStatePill.Background = (System.Windows.Media.Brush)FindResource(active ? "CyanSoftBrush" : "ElevatedBrush");
+        NavSplitStateText.Foreground = (System.Windows.Media.Brush)FindResource(active ? "CyanBrush" : "TextMutedBrush");
     }
 
-    private void PresetDiscord_Click(object sender, RoutedEventArgs e)
+    private void RefreshSplitActivityUi()
     {
-        AddPresetProcesses(["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"], autoEnableProxyMode: true);
-        _state.DiscordVoiceBoost = true;
-        DiscordBoostToggle.IsChecked = true;
-        _store.Save(_state);
-        ShowBanner(_state.IsPersian
-            ? "پریست حرفه‌ای Discord (صدا + لایو + Full-Cone UDP) فعال شد. روی «اعمال تغییرات» بزنید."
-            : "Discord Pro Preset (Voice + Go Live + Full-Cone UDP) enabled. Click Apply Changes.", isError: false);
+        try
+        {
+            var snapshot = _core.GetRecentSplitActivity(12);
+            _splitActivity.Clear();
+            foreach (var entry in snapshot) _splitActivity.Add(entry);
+            SplitActivityListControl.Visibility = _splitActivity.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SplitActivityEmptyText.Visibility = _splitActivity.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        catch { }
     }
-
-    private void PresetTelegram_Click(object sender, RoutedEventArgs e) =>
-        AddPresetProcesses(["Telegram.exe"], autoEnableProxyMode: false);
 
     private void PresetBrowsers_Click(object sender, RoutedEventArgs e) =>
-        AddPresetProcesses(["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"], autoEnableProxyMode: false);
+        AddPresetProcesses(["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe"]);
+
+    private void PresetTelegram_Click(object sender, RoutedEventArgs e) =>
+        AddPresetProcesses(["Telegram.exe"]);
+
+    private void PresetDiscord_Click(object sender, RoutedEventArgs e) =>
+        AddPresetProcesses(["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]);
 
     private void PresetSteam_Click(object sender, RoutedEventArgs e) =>
-        AddPresetProcesses(["steam.exe"], autoEnableProxyMode: false);
+        AddPresetProcesses(["steam.exe"]);
 
-    private void AddPresetProcesses(string[] procs, bool autoEnableProxyMode)
+    private void AddPresetProcesses(string[] procs)
     {
-        if (autoEnableProxyMode && _state.SplitMode == SplitTunnelMode.Off)
+        if (_state.SplitMode == SplitTunnelMode.Off)
         {
-            _state.SplitMode = SplitTunnelMode.ProxySelected;
+            _state.SplitMode = SplitTunnelMode.BypassSelected;
             UpdateSplitModeButtons();
         }
         foreach (var p in procs)
@@ -1676,6 +1762,8 @@ public partial class MainWindow : Window
                 _state.SplitProcesses.Add(p);
         }
         _store.Save(_state);
+        _core.UpdateSplitAppsLive(_state.SplitMode, _state.SplitProcesses);
+        UpdateSplitNavBadge();
         LoadSplitTunnelApps();
     }
 
@@ -1688,12 +1776,19 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            var exeName = System.IO.Path.GetFileName(dlg.FileName);
+            var exeName = SmartProxyDispatcher.NormalizeExeName(dlg.FileName);
             if (!string.IsNullOrWhiteSpace(exeName))
             {
+                if (_state.SplitMode == SplitTunnelMode.Off)
+                {
+                    _state.SplitMode = SplitTunnelMode.BypassSelected;
+                    UpdateSplitModeButtons();
+                }
                 if (!_state.SplitProcesses.Contains(exeName, StringComparer.OrdinalIgnoreCase))
                     _state.SplitProcesses.Add(exeName);
                 _store.Save(_state);
+                _core.UpdateSplitAppsLive(_state.SplitMode, _state.SplitProcesses);
+                UpdateSplitNavBadge();
                 LoadSplitTunnelApps();
             }
         }
@@ -1701,17 +1796,119 @@ public partial class MainWindow : Window
 
     private void RescanApps_Click(object sender, RoutedEventArgs e) => LoadSplitTunnelApps();
 
+    // --- Per-Domain / Website Split Rules ---
+
+    private void AddDirectDomain_Click(object sender, RoutedEventArgs e) => AddCustomDomainRule(routeViaProxy: false);
+    private void AddProxyDomain_Click(object sender, RoutedEventArgs e) => AddCustomDomainRule(routeViaProxy: true);
+
+    private void AddCustomDomainRule(bool routeViaProxy)
+    {
+        var parsed = XrayConfigBuilder.NormalizeUserRuleInput(DomainRuleInputBox.Text);
+        if (parsed == null)
+        {
+            ShowBanner(_state.IsPersian
+                ? "لطفاً دامنه یا آی‌پی معتبر وارد کنید (مثلاً digikala.com یا 192.168.1.0/24)."
+                : "Please enter a valid domain or IP/CIDR (e.g. example.com or 192.168.1.0/24).", isError: true);
+            return;
+        }
+
+        var value = parsed.Value.Normalized;
+        _state.DirectDomains.RemoveAll(d => string.Equals(d, value, StringComparison.OrdinalIgnoreCase));
+        _state.ProxyDomains.RemoveAll(d => string.Equals(d, value, StringComparison.OrdinalIgnoreCase));
+
+        if (routeViaProxy) _state.ProxyDomains.Add(value);
+        else _state.DirectDomains.Add(value);
+
+        DomainRuleInputBox.Text = string.Empty;
+        _store.Save(_state);
+        _core.UpdateSystemProxyBypassDomainsLive(_state.DirectDomains);
+        RefreshDomainRulesList();
+        UpdateSplitNavBadge();
+        AppendLog("SPLIT", $"Added domain/IP rule: {value} -> {(routeViaProxy ? "VPN" : "DIRECT")}", LogLevel.Success);
+    }
+
+    private void PresetAiDomains_Click(object sender, RoutedEventArgs e) =>
+        AddDomainPresets(["openai.com", "chatgpt.com", "claude.ai", "gemini.google.com", "perplexity.ai"], routeViaProxy: true);
+
+    private void PresetSocialDomains_Click(object sender, RoutedEventArgs e) =>
+        AddDomainPresets(["youtube.com", "googlevideo.com", "t.me", "telegram.org", "instagram.com", "x.com"], routeViaProxy: true);
+
+    private void PresetIranBanks_Click(object sender, RoutedEventArgs e) =>
+        AddDomainPresets(["ir", "shaparak.ir", "digikala.com", "snapp.ir", "divar.ir", "aparat.com", "blubank.com"], routeViaProxy: false);
+
+    private void AddDomainPresets(string[] entries, bool routeViaProxy)
+    {
+        foreach (var raw in entries)
+        {
+            _state.DirectDomains.RemoveAll(d => string.Equals(d, raw, StringComparison.OrdinalIgnoreCase));
+            _state.ProxyDomains.RemoveAll(d => string.Equals(d, raw, StringComparison.OrdinalIgnoreCase));
+            if (routeViaProxy) _state.ProxyDomains.Add(raw);
+            else _state.DirectDomains.Add(raw);
+        }
+        _store.Save(_state);
+        _core.UpdateSystemProxyBypassDomainsLive(_state.DirectDomains);
+        RefreshDomainRulesList();
+        UpdateSplitNavBadge();
+        ShowBanner(_state.IsPersian
+            ? "دامنه‌های پیشنهادی اضافه شدند. برای اعمال روی Xray روی «اعمال تغییرات» بزنید."
+            : "Preset domains added. Click Apply Changes to reload Xray routing.", isError: false);
+    }
+
+    private void RemoveDomainRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: DomainRuleItem item })
+        {
+            _state.DirectDomains.RemoveAll(d => string.Equals(d, item.Pattern, StringComparison.OrdinalIgnoreCase));
+            _state.ProxyDomains.RemoveAll(d => string.Equals(d, item.Pattern, StringComparison.OrdinalIgnoreCase));
+            _store.Save(_state);
+            _core.UpdateSystemProxyBypassDomainsLive(_state.DirectDomains);
+            RefreshDomainRulesList();
+            UpdateSplitNavBadge();
+        }
+    }
+
+    private void RefreshDomainRulesList()
+    {
+        _domainRules.Clear();
+        var fa = _state.IsPersian;
+
+        foreach (var d in _state.DirectDomains)
+        {
+            var parsed = XrayConfigBuilder.NormalizeUserRuleInput(d);
+            _domainRules.Add(new DomainRuleItem
+            {
+                Pattern = d,
+                RouteViaProxy = false,
+                ActionBadge = "DIRECT",
+                RuleKindLabel = parsed?.IsIpOrCidr == true ? (fa ? "آی‌پی / CIDR" : "IP / CIDR") : (fa ? "دامنه" : "Domain")
+            });
+        }
+        foreach (var p in _state.ProxyDomains)
+        {
+            var parsed = XrayConfigBuilder.NormalizeUserRuleInput(p);
+            _domainRules.Add(new DomainRuleItem
+            {
+                Pattern = p,
+                RouteViaProxy = true,
+                ActionBadge = "VPN",
+                RuleKindLabel = parsed?.IsIpOrCidr == true ? (fa ? "آی‌پی / CIDR" : "IP / CIDR") : (fa ? "دامنه" : "Domain")
+            });
+        }
+
+        DomainRulesEmptyText.Visibility = _domainRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async void ApplySplitChanges_Click(object sender, RoutedEventArgs e)
     {
         ApplySplitReconnectBtn.IsEnabled = false;
         try
         {
-            SaveSelectedSplitProcesses();
-            AppendLog("SPLIT", $"Saved Split Tunneling mode={_state.SplitMode} ({_state.SplitProcesses.Count} apps, DiscordBoost={_state.DiscordVoiceBoost})", LogLevel.Success);
+            SaveAndHotReloadSplitApps();
+            AppendLog("SPLIT", $"Applied Split Tunneling (Mode={_state.SplitMode}, Apps={_state.SplitProcesses.Count}, DirectDomains={_state.DirectDomains.Count}, ProxyDomains={_state.ProxyDomains.Count})", LogLevel.Success);
             if (_isConnected && GetSelectedServer() is { } current)
             {
                 await ConnectToServerAsync(current);
-                ShowBanner(_state.IsPersian ? "تنظیمات اسپلیت تانلینگ روی اتصال فعال اعمال شد." : "Split Tunneling applied to active tunnel.", isError: false);
+                ShowBanner(_state.IsPersian ? "تنظیمات اسپلیت تانلینگ روی اتصال فعال اعمال شد." : "Split Tunneling applied to active connection.", isError: false);
             }
             else
             {
@@ -1729,14 +1926,25 @@ public partial class MainWindow : Window
         }
     }
 
-    // ==================== DRAWER, SETTINGS, NAVIGATION & LOGS ====================
+    // ==================== NAVIGATION, SETTINGS, CLIPBOARD & LOGS ====================
 
     private async void BypassIranToggle_Click(object sender, RoutedEventArgs e)
     {
+        await ApplyBypassIranAsync(SplitBypassIranToggle.IsChecked == true);
+    }
+
+    private async void SettingsBypassIranToggle_Click(object sender, RoutedEventArgs e)
+    {
+        await ApplyBypassIranAsync(SettingsBypassIranToggle.IsChecked == true);
+    }
+
+    private async Task ApplyBypassIranAsync(bool enabled)
+    {
         try
         {
-            _state.BypassIran = DrawerBypassIranToggle.IsChecked == true;
+            _state.BypassIran = enabled;
             _store.Save(_state);
+            SyncSettingsTogglesToUi();
             AppendLog("ROUTING", $"Auto-Bypass Iran Sites & IPs = {_state.BypassIran}", LogLevel.Info);
             if (_isConnected && GetSelectedServer() is { } current)
             {
@@ -1749,57 +1957,40 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void SetProxyModeTun_Click(object sender, RoutedEventArgs e) =>
-        await SetProxyModeAsync(WindowsProxyMode.Tun);
-
-    private async void SetProxyModeSys_Click(object sender, RoutedEventArgs e) =>
-        await SetProxyModeAsync(WindowsProxyMode.SystemProxy);
-
-    private async Task SetProxyModeAsync(WindowsProxyMode mode)
-    {
-        if (_state.ProxyMode == mode) return;
-        _state.ProxyMode = mode;
-        _store.Save(_state);
-        UpdateProxyModeButtons();
-        AppendLog("MODE", $"Connection mode switched to {mode}", LogLevel.Info);
-
-        if (_isConnected && GetSelectedServer() is { } current)
-        {
-            await ConnectToServerAsync(current);
-        }
-        else
-        {
-            UpdateConnectionUi();
-        }
-    }
-
-    private void UpdateProxyModeButtons()
+    private void CopyLocalProxyPort_Click(object sender, MouseButtonEventArgs e)
     {
         try
         {
-            var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
-            var elevated = (System.Windows.Media.Brush)FindResource("ElevatedBrush");
-            var white = System.Windows.Media.Brushes.White;
-            var primary = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush");
-
-            void StyleBtn(System.Windows.Controls.Button btn, bool active)
-            {
-                btn.Background = active ? accent : elevated;
-                btn.Foreground = active ? white : primary;
-            }
-
-            var isTun = _state.ProxyMode == WindowsProxyMode.Tun;
-            StyleBtn(ProxyModeTunBtn, isTun);
-            StyleBtn(ProxyModeSysBtn, !isTun);
-            StyleBtn(SettingsProxyModeTunBtn, isTun);
-            StyleBtn(SettingsProxyModeSysBtn, !isTun);
+            var addr = $"127.0.0.1:{_core.ActiveHttpProxyPort}";
+            System.Windows.Clipboard.SetText(addr);
+            ShowBanner(_state.IsPersian
+                ? $"آدرس پروکسی HTTP ({addr}) کپی شد."
+                : $"HTTP Proxy address ({addr}) copied.", isError: false);
         }
         catch { }
     }
 
+    private void CopySocksPort_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var addr = $"127.0.0.1:{_core.ActiveSocksProxyPort}";
+            System.Windows.Clipboard.SetText(addr);
+            ShowBanner(_state.IsPersian
+                ? $"آدرس پروکسی SOCKS5 ({addr}) برای تلگرام و برنامه‌ها کپی شد."
+                : $"SOCKS5 Proxy address ({addr}) copied.", isError: false);
+        }
+        catch { }
+    }
+
+    private void UpdateLocalPortsUi()
+    {
+        LocalPortsText.Text = $"HTTP :{_core.ActiveHttpProxyPort} • SOCKS :{_core.ActiveSocksProxyPort}";
+        SettingsProxyPortsValue.Text = $"HTTP: 127.0.0.1:{_core.ActiveHttpProxyPort}   •   SOCKS5: 127.0.0.1:{_core.ActiveSocksProxyPort}";
+    }
+
     private void OpenRenewUrl_Click(object sender, RoutedEventArgs e)
     {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
         var sub = _state.Subscription;
         var url = !string.IsNullOrWhiteSpace(sub?.RenewUrl) ? sub!.RenewUrl : sub?.SupportUrl;
         if (GloryCloudflareClient.IsSafeHttpsPublicUrl(url))
@@ -1810,7 +2001,6 @@ public partial class MainWindow : Window
 
     private void OpenSupportUrl_Click(object sender, RoutedEventArgs e)
     {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
         var url = _state.Subscription?.SupportUrl;
         if (GloryCloudflareClient.IsSafeHttpsPublicUrl(url))
         {
@@ -1825,7 +2015,9 @@ public partial class MainWindow : Window
         App.ApplyTheme(_state.IsDark);
         SyncSettingsTogglesToUi();
         UpdateSplitModeButtons();
-        UpdateProxyModeButtons();
+        UpdateSplitTabVisuals();
+        UpdateSplitNavBadge();
+        UpdateActiveSidebarNavStyle();
         UpdateConnectionUi();
     }
 
@@ -1834,6 +2026,7 @@ public partial class MainWindow : Window
         _state.IsPersian = !_state.IsPersian;
         _store.Save(_state);
         ApplyLanguageStrings();
+        RefreshDomainRulesList();
         UpdateSubscriptionWidgets();
         UpdatePresenceBadge();
         UpdateBestServerCard();
@@ -1842,7 +2035,7 @@ public partial class MainWindow : Window
 
     private void StartupToggle_Click(object sender, RoutedEventArgs e)
     {
-        _state.LaunchOnStartup = DrawerStartupToggle.IsChecked == true;
+        _state.LaunchOnStartup = SettingsStartupToggle.IsChecked == true;
         GloryStateStore.SetLaunchOnStartup(_state.LaunchOnStartup);
         _store.Save(_state);
     }
@@ -1858,7 +2051,6 @@ public partial class MainWindow : Window
         if (confirm != MessageBoxResult.Yes) return;
 
         await DisconnectAsync(sendOfflinePresence: true);
-        DrawerOverlay.Visibility = Visibility.Collapsed;
         _state.Subscription = null;
         _state.LastSubscriptionUrl = string.Empty;
         _state.CachedRenewUrl = string.Empty;
@@ -1866,6 +2058,7 @@ public partial class MainWindow : Window
         _state.CachedServers.Clear();
         _state.SelectedServerId = null;
         _store.Save(_state);
+        _allServers.Clear();
         _servers.Clear();
         _loginRenewUrl = null;
         LoginLinkBox.Text = string.Empty;
@@ -1873,51 +2066,55 @@ public partial class MainWindow : Window
         ShowLoginView();
     }
 
-    private void OpenDrawer_Click(object sender, RoutedEventArgs e)
-    {
-        UpdateSubscriptionWidgets();
-        UpdatePresenceBadge();
-        SyncSettingsTogglesToUi();
-        DrawerOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void CloseDrawer_Click(object sender, RoutedEventArgs e) => DrawerOverlay.Visibility = Visibility.Collapsed;
-    private void BackdropCloseDrawer_Click(object sender, MouseButtonEventArgs e) => DrawerOverlay.Visibility = Visibility.Collapsed;
-
-    private void NavHome_Click(object sender, RoutedEventArgs e)
-    {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
-        ShowSubPage(HomePage);
-    }
-
-    private void NavSettings_Click(object sender, RoutedEventArgs e)
-    {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
-        SyncSettingsTogglesToUi();
-        ShowSubPage(SettingsPage);
-    }
+    private void NavHome_Click(object sender, RoutedEventArgs e) => ShowSubPage(HomePage);
 
     private void NavSplit_Click(object sender, RoutedEventArgs e)
     {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
         LoadSplitTunnelApps();
+        RefreshDomainRulesList();
         ShowSubPage(SplitTunnelPage);
     }
 
-    private void NavLogs_Click(object sender, RoutedEventArgs e)
-    {
-        DrawerOverlay.Visibility = Visibility.Collapsed;
-        ShowSubPage(LogsPage);
-    }
+    private void NavLogs_Click(object sender, RoutedEventArgs e) => ShowSubPage(LogsPage);
 
-    private void BackToHome_Click(object sender, RoutedEventArgs e) => ShowSubPage(HomePage);
+    private void NavSettings_Click(object sender, RoutedEventArgs e)
+    {
+        SyncSettingsTogglesToUi();
+        UpdateLocalPortsUi();
+        ShowSubPage(SettingsPage);
+    }
 
     private void ShowSubPage(UIElement active)
     {
+        _activePage = active;
         HomePage.Visibility = active == HomePage ? Visibility.Visible : Visibility.Collapsed;
         SplitTunnelPage.Visibility = active == SplitTunnelPage ? Visibility.Visible : Visibility.Collapsed;
         LogsPage.Visibility = active == LogsPage ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = active == SettingsPage ? Visibility.Visible : Visibility.Collapsed;
+        UpdateActiveSidebarNavStyle();
+    }
+
+    private void UpdateActiveSidebarNavStyle()
+    {
+        var activeBg = (System.Windows.Media.Brush)FindResource("CyanSoftBrush");
+        var activeBorder = (System.Windows.Media.Brush)FindResource("CyanBrush");
+        var activeFg = (System.Windows.Media.Brush)FindResource("CyanBrush");
+        var inactiveBg = System.Windows.Media.Brushes.Transparent;
+        var inactiveBorder = System.Windows.Media.Brushes.Transparent;
+        var inactiveFg = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
+
+        void StyleNav(System.Windows.Controls.Button btn, bool isActive)
+        {
+            btn.Background = isActive ? activeBg : inactiveBg;
+            btn.BorderBrush = isActive ? activeBorder : inactiveBorder;
+            btn.Foreground = isActive ? activeFg : inactiveFg;
+        }
+
+        StyleNav(NavHomeBtn, _activePage == HomePage);
+        StyleNav(NavSplitBtn, _activePage == SplitTunnelPage);
+        StyleNav(NavLogsBtn, _activePage == LogsPage);
+        StyleNav(NavSettingsBtn, _activePage == SettingsPage);
+        StyleNav(NavDevicesBtn, false);
     }
 
     private void PasteLink_Click(object sender, RoutedEventArgs e)
@@ -1957,7 +2154,6 @@ public partial class MainWindow : Window
     {
         LoginView.Visibility = Visibility.Visible;
         DashboardShell.Visibility = Visibility.Collapsed;
-        DrawerMenuBtn.Visibility = Visibility.Collapsed;
         RefreshSubTopBtn.Visibility = Visibility.Collapsed;
         TitleStatusPill.Visibility = Visibility.Collapsed;
         if (!string.IsNullOrWhiteSpace(error))
@@ -1970,10 +2166,10 @@ public partial class MainWindow : Window
     {
         LoginView.Visibility = Visibility.Collapsed;
         DashboardShell.Visibility = Visibility.Visible;
-        DrawerMenuBtn.Visibility = Visibility.Visible;
         RefreshSubTopBtn.Visibility = Visibility.Visible;
         TitleStatusPill.Visibility = Visibility.Visible;
         ShowSubPage(HomePage);
+        ResetSparklineHistory();
     }
 
     private void ShowLoginStatusCard(SubscriptionCheckFailureKind kind, string message, string? renewUrl)
@@ -2022,10 +2218,10 @@ public partial class MainWindow : Window
 
     private void SyncSettingsTogglesToUi()
     {
-        DrawerBypassIranToggle.IsChecked = _state.BypassIran;
-        DrawerThemeToggle.IsChecked = _state.IsDark;
-        DrawerStartupToggle.IsChecked = _state.LaunchOnStartup;
-        DiscordBoostToggle.IsChecked = _state.DiscordVoiceBoost;
+        SplitBypassIranToggle.IsChecked = _state.BypassIran;
+        SettingsBypassIranToggle.IsChecked = _state.BypassIran;
+        SettingsThemeToggle.IsChecked = _state.IsDark;
+        SettingsStartupToggle.IsChecked = _state.LaunchOnStartup;
         ThemeTopIcon.Text = _state.IsDark ? "☀" : "🌙";
     }
 
@@ -2036,34 +2232,36 @@ public partial class MainWindow : Window
         var fa = _state.IsPersian;
 
         HomeSubUserText.Text = sub.Username;
-        DrawerUserName.Text = sub.Username;
-        DrawerBrandSub.Text = sub.BrandName;
+        SidebarUserName.Text = sub.Username;
+        SidebarBrandSub.Text = sub.BrandName;
 
         var expDate = GloryJalaliCalendar.FormatExpireDate(sub.ExpireAtMs, fa);
         var remDuration = GloryJalaliCalendar.FormatRemainingDuration(sub.ExpireAtMs, sub.DaysLeft, fa);
         HomeExpireValue.Text = expDate;
         HomeSubRemainText.Text = remDuration;
-        DrawerExpireText.Text = fa ? $"انقضا: {expDate} ({remDuration})" : $"Expires: {expDate} ({remDuration})";
+        SidebarExpireText.Text = fa ? $"انقضا: {expDate} ({remDuration})" : $"Expires: {expDate} ({remDuration})";
 
         var effectiveUsed = sub.UsedBytes + _state.PendingTxBytes + _state.PendingRxBytes;
         var quotaStr = GloryJalaliCalendar.FormatQuotaRatio(effectiveUsed, sub.TotalBytes, sub.IsUnlimitedQuota, fa);
         HomeQuotaValue.Text = quotaStr;
-        DrawerQuotaText.Text = fa ? $"حجم: {quotaStr}" : $"Quota: {quotaStr}";
+        SidebarQuotaText.Text = fa ? $"حجم: {quotaStr}" : $"Quota: {quotaStr}";
         var quotaPct = 0.0;
         if (sub.IsUnlimitedQuota)
         {
             HomeQuotaProgress.Value = 0;
+            SidebarQuotaBar.Value = 0;
         }
         else
         {
             quotaPct = sub.TotalBytes > 0 ? Math.Clamp(effectiveUsed * 100.0 / sub.TotalBytes, 0, 100) : 0;
             HomeQuotaProgress.Value = quotaPct;
+            SidebarQuotaBar.Value = quotaPct;
         }
 
         var hasRenew = GloryCloudflareClient.IsSafeHttpsPublicUrl(sub.RenewUrl);
         var hasSupport = GloryCloudflareClient.IsSafeHttpsPublicUrl(sub.SupportUrl);
-        DrawerRenewBtn.Visibility = hasRenew ? Visibility.Visible : Visibility.Collapsed;
-        DrawerSupportBtn.Visibility = hasSupport ? Visibility.Visible : Visibility.Collapsed;
+        SidebarRenewBtn.Visibility = hasRenew ? Visibility.Visible : Visibility.Collapsed;
+        SidebarSupportBtn.Visibility = hasSupport ? Visibility.Visible : Visibility.Collapsed;
 
         var lowQuota = !sub.IsUnlimitedQuota && quotaPct >= 80.0;
         var lowDays = sub.DaysLeft is >= 0 and <= 3 && (sub.ExpireAtMs > 0 || sub.DaysLeft < 999);
@@ -2082,7 +2280,7 @@ public partial class MainWindow : Window
 
     private void UpdateBestServerCard()
     {
-        var fastest = _servers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault();
+        var fastest = _allServers.Where(s => s.PingMs is > 0).OrderBy(s => s.PingMs!.Value).FirstOrDefault();
         BestServerSubtitle.Text = fastest != null
             ? $"{fastest.Remark} • {fastest.PingDisplay}"
             : (_state.IsPersian ? "کمترین پینگ به‌صورت خودکار انتخاب می‌شود" : "Automatically picks lowest-latency server");
@@ -2094,7 +2292,9 @@ public partial class MainWindow : Window
         var selected = GetSelectedServer();
         ConnServerSubtitle.Text = selected?.Remark ?? (fa ? "سروری انتخاب نشده" : "No server selected");
 
-        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var brandGrad = (System.Windows.Media.Brush)FindResource("BrandGradientBrush");
+        var emeraldGrad = (System.Windows.Media.Brush)FindResource("EmeraldGradientBrush");
+        var cyan = (System.Windows.Media.Brush)FindResource("CyanBrush");
         var emerald = (System.Windows.Media.Brush)FindResource("EmeraldBrush");
         var warning = (System.Windows.Media.Brush)FindResource("WarningBrush");
         var muted = (System.Windows.Media.Brush)FindResource("TextMutedBrush");
@@ -2104,29 +2304,31 @@ public partial class MainWindow : Window
             ConnStateTitle.Text = fa ? "در حال اتصال..." : "Connecting...";
             TitleStatusText.Text = fa ? "در حال اتصال" : "Connecting";
             TitleStatusText.Foreground = warning;
-            SetPowerButtonVisual(warning, fa ? "صبر کنید" : "Wait");
+            TitleStatusDot.Fill = warning;
+            SetPowerButtonVisual(warning, warning, "#F59E0B", fa ? "صبر کنید" : "Wait");
             SetTrayTooltipSafe("Glory VPN - Connecting...");
         }
         else if (_isConnected)
         {
-            var modeTag = _core.ActiveEngineLabel;
-            ConnStateTitle.Text = fa ? $"متصل و ایمن ({modeTag})" : $"Connected & Protected ({modeTag})";
-            TitleStatusText.Text = fa ? $"متصل ({modeTag})" : $"Connected ({modeTag})";
+            ConnStateTitle.Text = fa ? "متصل و ایمن" : "Connected & Protected";
+            TitleStatusText.Text = fa ? "متصل • پروکسی سیستم" : "Connected • System Proxy";
             TitleStatusText.Foreground = emerald;
-            SetPowerButtonVisual(emerald, fa ? "قطع" : "Stop");
-            SetTrayTooltipSafe($"Glory VPN - Connected ({selected?.Remark ?? modeTag})");
+            TitleStatusDot.Fill = emerald;
+            SetPowerButtonVisual(emeraldGrad, emerald, "#10B981", fa ? "قطع اتصال" : "Stop");
+            SetTrayTooltipSafe($"Glory VPN - Connected ({selected?.Remark ?? "Xray"})");
         }
         else
         {
             ConnStateTitle.Text = fa ? "قطع است" : "Disconnected";
             TitleStatusText.Text = fa ? "آفلاین" : "Offline";
             TitleStatusText.Foreground = muted;
-            SetPowerButtonVisual(accent, fa ? "اتصال" : "Connect");
+            TitleStatusDot.Fill = muted;
+            SetPowerButtonVisual(brandGrad, cyan, "#22D3EE", fa ? "اتصال" : "Connect");
             SetTrayTooltipSafe("Glory VPN - Offline");
         }
     }
 
-    private void SetPowerButtonVisual(System.Windows.Media.Brush color, string subLabel)
+    private void SetPowerButtonVisual(System.Windows.Media.Brush fill, System.Windows.Media.Brush ring, string glowHex, string subLabel)
     {
         try
         {
@@ -2134,9 +2336,15 @@ public partial class MainWindow : Window
             var tpl = ConnectPowerBtn.Template;
             if (tpl == null) return;
             if (tpl.FindName("InnerCircle", ConnectPowerBtn) is Ellipse inner)
-                inner.Fill = color;
+            {
+                inner.Fill = fill;
+                if (inner.Effect is DropShadowEffect fx)
+                {
+                    fx.Color = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(glowHex);
+                }
+            }
             if (tpl.FindName("OuterRing", ConnectPowerBtn) is Ellipse outer)
-                outer.Stroke = color;
+                outer.Stroke = ring;
             if (tpl.FindName("PowerSubLabel", ConnectPowerBtn) is TextBlock lbl)
                 lbl.Text = subLabel;
         }
@@ -2149,10 +2357,27 @@ public partial class MainWindow : Window
         RootGrid.FlowDirection = fa ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
         LangTopText.Text = fa ? "EN" : "FA";
 
+        LoginTitleText.Text = fa ? "خوش آمدید به Glory VPN" : "Welcome to Glory VPN";
+        LoginSubtitleText.Text = fa
+            ? "لینک اشتراک خود را وارد کنید تا وضعیت حساب آنلاین بررسی شود"
+            : "Enter your subscription link to verify your account online";
         PasteLinkBtn.Content = fa ? "جای‌گذاری" : "Paste";
         SignInBtn.Content = fa ? "ورود به اشتراک" : "Sign In";
         LoginRenewBtn.Content = fa ? "⚡ تمدید اشتراک" : "⚡ Renew Plan";
         LoginRetryBtn.Content = fa ? "↻ تلاش مجدد" : "↻ Retry";
+
+        // Sidebar
+        NavHomeLabel.Text = fa ? "داشبورد اصلی" : "Dashboard";
+        NavSplitLabel.Text = fa ? "اسپلیت تانلینگ" : "Split Tunneling";
+        NavDevicesLabel.Text = fa ? "دستگاه‌های آنلاین" : "Active Devices";
+        NavLogsLabel.Text = fa ? "لاگ زنده سیستم" : "Live Logs";
+        NavSettingsLabel.Text = fa ? "تنظیمات" : "Settings";
+        SidebarRenewBtn.Content = fa ? "⚡ تمدید اشتراک" : "⚡ Renew Subscription";
+        SidebarSupportBtn.Content = fa ? "💬 پشتیبانی مستقیم" : "💬 Direct Support";
+        SidebarSignOutBtn.Content = fa ? "خروج حساب" : "Sign Out";
+        SidebarExitBtn.Content = fa ? "بستن برنامه" : "Exit";
+
+        // Home Dashboard
         TimerCaption.Text = fa ? "مدت" : "Duration";
         DownCaption.Text = fa ? "↓ دانلود" : "↓ Down";
         UpCaption.Text = fa ? "↑ آپلود" : "↑ Up";
@@ -2160,69 +2385,69 @@ public partial class MainWindow : Window
         BestServerPill.Text = fa ? "بهترین" : "Best";
         HomeExpireLabel.Text = fa ? "تاریخ انقضا:" : "Expires:";
         HomeQuotaLabel.Text = fa ? "حجم مصرفی:" : "Data Usage:";
+        HomeRenewBtn.Content = fa ? "تمدید" : "Renew";
         ServersHeaderTitle.Text = fa ? "سرورهای اشتراک" : "Subscription Servers";
         PingAllBtn.Content = fa ? "⚡ تست پینگ همه" : "⚡ Ping All";
 
-        ProxyModeTunBtn.Content = fa ? "🛡 حالت TUN" : "🛡 TUN Mode";
-        ProxyModeSysBtn.Content = fa ? "🌐 پروکسی سیستم" : "🌐 System Proxy";
-        SettingsProxyModeTitle.Text = fa ? "حالت اتصال ویندوز (TUN / System Proxy)" : "Windows Connection Mode (TUN / System Proxy)";
-        SettingsProxyModeDesc.Text = fa
-            ? "حالت TUN تمام دستگاه و Discord Voice را پوشش می‌دهد؛ حالت System Proxy بدون نیاز به درایور Wintun برای مرورگرها و تلگرام عالی است."
-            : "TUN routes all apps & Discord Voice; System Proxy works without Wintun driver for browsers & Telegram.";
-        SettingsProxyModeTunBtn.Content = fa ? "🛡 حالت TUN (کل سیستم)" : "🛡 TUN Mode (Full Device)";
-        SettingsProxyModeSysBtn.Content = fa ? "🌐 حالت System Proxy" : "🌐 System Proxy Mode";
-        HomeRenewBtn.Content = fa ? "تمدید اشتراک" : "Renew Plan";
+        // Split Tunneling Studio
+        SplitPageTitle.Text = fa ? "اسپلیت تانلینگ هوشمند (برنامه‌ها + سایت‌ها)" : "Smart Split Tunneling (Apps + Domains)";
+        SplitPageSubtitle.Text = fa
+            ? "تفکیک دقیق برنامه‌های ویندوز (PID) و دامنه‌ها/سایت‌ها در حالت System Proxy بدون نیاز به درایور TUN"
+            : "Accurate per-process (PID) and per-domain/IP routing in System Proxy mode without TUN drivers";
+        ApplySplitReconnectBtn.Content = fa ? "✓ اعمال تغییرات" : "✓ Apply Changes";
+        SplitTabAppsBtn.Content = fa ? "💻 تفکیک برنامه‌ها (.exe)" : "💻 Applications (.exe)";
+        SplitTabDomainsBtn.Content = fa ? "🌐 تفکیک دامنه‌ها و سایت‌ها" : "🌐 Domains & Websites";
+        SplitModeOffBtn.Content = fa ? "خاموش (همه از VPN)" : "Off (All Apps via VPN)";
+        SplitModeBypassBtn.Content = fa ? "عبور مستقیم انتخابی‌ها (Bypass)" : "Bypass Selected (Direct)";
+        SplitModeProxyBtn.Content = fa ? "فقط انتخابی‌ها از VPN" : "Only Selected via VPN";
+        BrowseExeBtn.Content = fa ? "📁 + .exe" : "📁 + .exe";
+        SplitActivityHeader.Text = fa ? "📡 فعالیت زنده تفکیک برنامه‌ها (Live Routing Monitor)" : "📡 Live App Routing Monitor";
+        SplitLiveHotReloadHint.Text = fa ? "اعمال آنی بدون قطع اتصال" : "Instant live hot-reload";
+        SplitActivityEmptyText.Text = fa
+            ? "پس از اتصال، برنامه‌هایی که از پروکسی عبور می‌کنند اینجا با وضعیت VPN یا DIRECT نمایش داده می‌شوند."
+            : "Once connected, apps using the proxy appear here live with VPN or DIRECT status.";
 
-        NavHomeBtn.Content = fa ? "🏠  صفحه اصلی" : "🏠  Dashboard";
-        NavSettingsBtn.Content = fa ? "⚙  تنظیمات" : "⚙  Settings";
-        DrawerManageDevicesBtn.Content = fa ? "📱  مدیریت دستگاه‌های آنلاین" : "📱  Manage Active Devices";
-        DrawerRenewBtn.Content = fa ? "⚡  تمدید اشتراک" : "⚡  Renew Subscription";
-        DrawerSupportBtn.Content = fa ? "💬  پشتیبانی مستقیم" : "💬  Direct Support";
+        SplitBypassIranTitle.Text = fa ? "🇮🇷 دور زدن خودکار سایت‌ها و آی‌پی‌های ایران (Auto-Bypass Iran)" : "🇮🇷 Auto-Bypass Iranian Sites & IPs";
+        SplitBypassIranSub.Text = fa
+            ? "سایت‌های .ir، درگاه‌های بانکی، دیجی‌کالا، اسنپ و آی‌پی‌های ایران بدون VPN و مستقیم باز می‌شوند"
+            : ".ir domains, local banks, and Iranian IPs connect directly without VPN";
+        AddDirectDomainBtn.Content = fa ? "+ مستقیم (Direct)" : "+ Direct (Bypass)";
+        AddProxyDomainBtn.Content = fa ? "+ از VPN (Proxy)" : "+ Force VPN";
+        DomainPresetsLabel.Text = fa ? "پریست سریع:" : "Quick Presets:";
+        PresetAiDomainsBtn.Content = fa ? "+ هوش مصنوعی (VPN)" : "+ AI Tools (VPN)";
+        PresetSocialDomainsBtn.Content = fa ? "+ یوتیوب و تلگرام (VPN)" : "+ YouTube & TG (VPN)";
+        PresetIranBanksBtn.Content = fa ? "+ سایت‌های ایران (Direct)" : "+ Iran Sites (Direct)";
+        DomainRulesEmptyText.Text = fa
+            ? "هنوز دامنه یا آی‌پی اختصاصی اضافه نکرده‌اید. مثلاً example.com یا 192.168.1.0/24 را وارد کنید."
+            : "No custom domain or IP rules added yet. Enter e.g. example.com or 192.168.1.0/24 above.";
+
+        // Settings
         SettingsPageTitle.Text = fa ? "تنظیمات" : "Settings";
         SettingsPageSubtitle.Text = fa
-            ? "مدیریت مسیریابی، ابزارها، ظاهر و بروزرسانی برنامه"
-            : "Manage routing, tools, appearance & updates";
-        SettingsRoutingSection.Text = fa ? "مسیریابی و ابزارها" : "Routing & Tools";
+            ? "مدیریت مسیریابی، پورت‌های محلی، ظاهر و بروزرسانی برنامه"
+            : "Manage routing, local proxy ports, appearance & updates";
+        SettingsRoutingSection.Text = fa ? "مسیریابی و پروکسی محلی" : "Routing & Local Proxy";
+        SettingsBypassIranTitle.Text = fa ? "دور زدن خودکار سایت‌ها و آی‌پی‌های ایران" : "Auto-Bypass Iran Sites & IPs";
+        SettingsBypassIranSub.Text = fa ? "سایت‌های ایرانی و درگاه‌های بانکی بدون VPN باز می‌شوند" : ".ir sites & local banks connect directly";
+        SettingsProxyPortsTitle.Text = fa ? "آدرس پروکسی محلی (برای تلگرام و برنامه‌های دلخواه)" : "Local Proxy Endpoints (for Telegram & custom apps)";
+        SettingsCopyPortsBtn.Content = fa ? "کپی SOCKS5" : "Copy SOCKS5";
         SettingsAppearanceSection.Text = fa ? "ظاهر و سیستم" : "Appearance & System";
+        SettingsThemeLabel.Text = fa ? "حالت تاریک شیشه‌ای (Neo-Glass Dark)" : "Neo-Glass Dark Theme";
+        SettingsStartupLabel.Text = fa ? "اجرا با روشن شدن ویندوز (بدون UAC)" : "Launch on Windows Startup (Zero-UAC)";
+        SettingsLangBtn.Content = fa ? "🌐  تغییر زبان (English)" : "🌐  Switch Language (فارسی)";
         SettingsAboutSection.Text = fa ? "بروزرسانی و درباره برنامه" : "Updates & About";
-        SettingsVersionLabel.Text = fa ? "نسخه برنامه" : "App Version";
-        NavSplitBtn.Content = fa ? "🔀  اسپلیت تانلینگ (Discord Pro)" : "🔀  Split Tunneling (Discord Pro)";
-        NavLogsBtn.Content = fa ? "📜  لاگ زنده و عیب‌یابی" : "📜  Live Diagnostics Logs";
-        DrawerBypassIranTitle.Text = fa ? "دور زدن سایت‌ها و آی‌پی‌های ایران" : "Auto-Bypass Iran Sites & IPs";
-        DrawerBypassIranSub.Text = fa ? "سایت‌های ایرانی و بانکی مستقیم باز می‌شوند" : ".ir sites & local banks connect directly";
-        DrawerThemeLabel.Text = fa ? "حالت تاریک (Dark Mode)" : "Dark Mode";
-        DrawerStartupLabel.Text = fa ? "اجرا با روشن شدن ویندوز" : "Launch on Windows Startup";
-        DrawerLangBtn.Content = fa ? "🌐  تغییر زبان (English)" : "🌐  Switch Language (فارسی)";
-        DrawerCheckUpdateBtn.Content = fa ? "⬇  بررسی آپدیت جدید" : "⬇  Check for Updates";
-        DrawerSignOutBtn.Content = fa ? "خروج از حساب کاربری" : "Sign Out";
-        DrawerExitBtn.Content = fa ? "بستن کامل برنامه" : "Exit Glory VPN";
+        SettingsVersionLabel.Text = fa ? "نسخه برنامه و هسته" : "App & Core Version";
+        SettingsCheckUpdateBtn.Content = fa ? "⬇ بررسی آپدیت" : "⬇ Check Updates";
 
+        // Logs & Modals
+        LogsPageTitle.Text = fa ? "لاگ زنده سیستم و هسته Xray" : "Live System & Xray Core Logs";
+        CopyLogsBtn.Content = fa ? "کپی همه" : "Copy All";
+        ClearLogsBtn.Content = fa ? "پاک کردن" : "Clear";
         UpdateLaterBtn.Content = fa ? "بعداً" : "Later";
         UpdateDownloadBtn.Content = fa ? "دانلود و نصب" : "Download & Install";
         AnnounceOkBtn.Content = fa ? "متوجه شدم" : "Got it";
         DeviceLimitCloseBtn.Content = fa ? "بستن" : "Close";
         DeviceLimitRetryBtn.Content = fa ? "بررسی مجدد" : "Retry";
-
-        SplitPageTitle.Text = fa ? "اسپلیت تانلینگ حرفه‌ای (Split Tunneling)" : "Pro Split Tunneling (TUN)";
-        SplitPageSubtitle.Text = fa
-            ? "انتخاب دقیق برنامه‌ها برای عبور از VPN با پشتیبانی کامل از Discord Voice و Go Live"
-            : "Per-process TUN routing with Full-Cone UDP for Discord Voice & Go Live streaming";
-        ApplySplitReconnectBtn.Content = fa ? "اعمال تغییرات" : "Apply Changes";
-        SplitModeOffBtn.Content = fa ? "خاموش (همه برنامه‌ها از VPN)" : "Off (All Apps via VPN)";
-        SplitModeProxyBtn.Content = fa ? "فقط برنامه‌های انتخابی از VPN" : "Only Selected Apps via VPN";
-        SplitModeBypassBtn.Content = fa ? "همه به‌جز برنامه‌های انتخابی" : "Bypass Selected Apps";
-        DiscordBoostTitle.Text = fa
-            ? "🎮 بهینه‌سازی حرفه‌ای Discord (Voice + Go Live + Full-Cone UDP)"
-            : "🎮 Discord Pro Boost (Voice + Go Live + Full-Cone UDP)";
-        DiscordBoostDesc.Text = fa
-            ? "تمام پروسه‌های کمکی Discord، تماس صوتی WebRTC و استریم لایو را بدون افت کیفیت از تانل عبور می‌دهد."
-            : "Routes all Discord child helpers, WebRTC UDP voice, and Go Live screen share cleanly via TUN.";
-        BrowseExeBtn.Content = fa ? "📁 انتخاب فایل .exe دلخواه" : "📁 Browse .exe";
-        RescanAppsBtn.Content = fa ? "↻ اسکن برنامه‌های باز" : "↻ Rescan Apps";
-
-        LogsPageTitle.Text = fa ? "لاگ زنده سیستم و هسته VPN" : "Live System & Core Diagnostics Logs";
-        CopyLogsBtn.Content = fa ? "کپی همه" : "Copy All";
-        ClearLogsBtn.Content = fa ? "پاک کردن" : "Clear";
     }
 
     private void AppendLog(string tag, string message, LogLevel level)

@@ -7,8 +7,8 @@ namespace GloryVpn.Windows.Services;
 
 /// <summary>
 /// Headless self-verifier invoked during CI (`GloryVPN.exe --verify-core-configs [reportPath]`)
-/// to prove that EVERY generated Xray-core v26 protocol config passes `xray.exe run -test`
-/// and that the Wintun TUN-to-Xray config passes `sing-box.exe check` before packaging.
+/// to prove that EVERY generated Xray-core v26 protocol config (including dual proxy/direct
+/// split-tunnel inbounds + custom domain/IP routing rules) passes `xray.exe run -test` before packaging.
 /// </summary>
 public static class CoreSelfVerifier
 {
@@ -19,18 +19,11 @@ public static class CoreSelfVerifier
         var sb = new StringBuilder();
         var coreDir = Path.Combine(AppContext.BaseDirectory, "core");
         var xrayExe = Path.Combine(coreDir, "xray.exe");
-        var singBoxExe = Path.Combine(coreDir, "sing-box.exe");
 
         sb.AppendLine($"[GloryCoreVerify] CoreDir={coreDir}");
         if (!File.Exists(xrayExe))
         {
             sb.AppendLine("[FAIL] xray.exe missing");
-            WriteReport(reportPath, sb.ToString());
-            return 1;
-        }
-        if (!File.Exists(singBoxExe))
-        {
-            sb.AppendLine("[FAIL] sing-box.exe missing");
             WriteReport(reportPath, sb.ToString());
             return 1;
         }
@@ -57,6 +50,9 @@ public static class CoreSelfVerifier
                 ("SHADOWSOCKS", "ss://YWVzLTI1Ni1nY206U3VwZXJTZWNyZXRQYXNz@198.51.100.20:8388#Shadowsocks")
             };
 
+            var sampleDirectDomains = new[] { "digikala.com", "bankmellat.ir", "198.51.100.0/24" };
+            var sampleProxyDomains = new[] { "openai.com", "chatgpt.com", "youtube.com" };
+
             foreach (var (name, uri) in testCases)
             {
                 var node = ProxyLinkParser.ParseSingleNode(uri);
@@ -71,12 +67,16 @@ public static class CoreSelfVerifier
                     node: node,
                     coreDir: coreDir,
                     bypassIran: true,
-                    socksPort: 10808,
-                    httpPort: 10809,
-                    apiPort: 10810,
+                    socksPort: 10818,
+                    httpPort: 10819,
+                    apiPort: 10830,
                     physicalDnsIp: "223.5.5.5",
                     resolvedServerIp: "198.51.100.10",
-                    useGeoAssets: true
+                    useGeoAssets: true,
+                    directSocksPort: 10828,
+                    directHttpPort: 10829,
+                    directDomains: sampleDirectDomains,
+                    proxyDomains: sampleProxyDomains
                 );
                 var cfgPath = Path.Combine(tempDir, $"{name}.json");
                 File.WriteAllText(cfgPath, cfgJson, Utf8NoBom);
@@ -84,41 +84,13 @@ public static class CoreSelfVerifier
                 var (ok, outText) = RunProcess(xrayExe, $"run -test -c \"{cfgPath}\"", coreDir);
                 if (ok)
                 {
-                    sb.AppendLine($"[PASS] Xray {name}");
+                    sb.AppendLine($"[PASS] Xray {name} (Dual-Inbound + Split Rules)");
                 }
                 else
                 {
                     sb.AppendLine($"[FAIL] Xray {name}: {outText}");
                     failures++;
                 }
-            }
-
-            // Also verify sing-box Wintun TUN-to-Xray config
-            var tunJson = SingBoxConfigBuilder.BuildTunToXrayJson(
-                xraySocksPort: 10808,
-                coreDir: coreDir,
-                bypassIran: true,
-                splitMode: SplitTunnelMode.Off,
-                selectedProcesses: Array.Empty<string>(),
-                discordVoiceBoost: true,
-                clashApiPort: 19090,
-                clashApiSecret: "verifysecret",
-                mixedProxyPort: 10828,
-                physicalDnsIp: "223.5.5.5",
-                resolvedServerIp: "198.51.100.10",
-                useRuleSets: true
-            );
-            var tunPath = Path.Combine(tempDir, "tun_to_xray.json");
-            File.WriteAllText(tunPath, tunJson, Utf8NoBom);
-            var (tunOk, tunOut) = RunProcess(singBoxExe, $"check -c \"{tunPath}\"", coreDir);
-            if (tunOk)
-            {
-                sb.AppendLine("[PASS] sing-box TUN-to-Xray");
-            }
-            else
-            {
-                sb.AppendLine($"[FAIL] sing-box TUN-to-Xray: {tunOut}");
-                failures++;
             }
         }
         catch (Exception ex)
@@ -132,7 +104,7 @@ public static class CoreSelfVerifier
         }
 
         sb.AppendLine(failures == 0
-            ? "[GloryCoreVerify] ALL CONFIGS PASSED!"
+            ? "[GloryCoreVerify] ALL XRAY v26 CONFIGS PASSED!"
             : $"[GloryCoreVerify] FAILED ({failures} error(s))");
 
         WriteReport(reportPath, sb.ToString());

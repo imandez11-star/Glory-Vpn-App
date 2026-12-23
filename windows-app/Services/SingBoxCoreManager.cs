@@ -2,10 +2,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Text.Json;
+using System.Text;
 using System.Text.RegularExpressions;
 using GloryVpn.Windows.Models;
 
@@ -19,16 +18,18 @@ public sealed record LiveTrafficSample(
 );
 
 /// <summary>
-/// Dual-core Windows VPN engine matching v2rayN architecture:
-/// - Official Xray-core (`core\xray.exe`) handles VLESS (Reality/Vision/XHTTP/WS/gRPC/HTTPUpgrade),
-///   VMess, Trojan, and Shadowsocks with 100% parity with v2rayN / Android v2rayNG.
-/// - Official sing-box (`core\sing-box.exe`) + Wintun (`core\wintun.dll`) handles system-wide TUN (`GloryTUN`),
-///   per-process Split Tunneling, Discord Voice Boost, and native Hysteria2/TUIC outbounds.
-/// - Automatic TUN -> System Proxy fallback when Wintun driver, TUN adapter, or TUN routing fails while
-///   the underlying proxy tunnel is healthy.
+/// Pure Xray-core v26 + SmartProxyDispatcher Windows System Proxy engine (Zero TUN / Zero Wintun / Zero UAC).
+///
+/// Pipeline:
+///   Windows Apps / System Proxy (127.0.0.1:DispatchHttpPort / DispatchSocksPort)
+///     -> SmartProxyDispatcher (identifies client .exe via Windows iphlpapi.dll GetExtendedTcpTable)
+///        -> Bypassed App  -> Xray `direct-http` / `direct-socks` -> `freedom` (Direct Internet)
+///        -> Proxied App   -> Xray `proxy-http`  / `proxy-socks`  -> Domain/IP/Iran Split Rules -> VPN or Direct
 /// </summary>
 public sealed class SingBoxCoreManager : IDisposable
 {
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     private static readonly Regex XrayStatBlockRegex = new(
         @"""name""\s*:\s*""outbound>>>proxy>>>traffic>>>(uplink|downlink)""[\s\S]*?""value""\s*:\s*""?(\d+)""?",
         RegexOptions.Compiled | RegexOptions.IgnoreCase
@@ -37,27 +38,19 @@ public sealed class SingBoxCoreManager : IDisposable
     private readonly string _coreDir;
     private readonly string _runtimeDir;
     private readonly WindowsSystemProxyManager _systemProxy;
-    private readonly HttpClient _clashHttp;
+    private readonly SmartProxyDispatcher _dispatcher;
     private readonly object _procLock = new();
 
     private Process? _xrayProcess;
-    private Process? _singBoxProcess;
     private volatile bool _intentionalStop;
-    private volatile bool _firewallRulesAttempted;
 
-    private int _xraySocksPort = 10808;
-    private int _xrayHttpPort = 10809;
-    private int _xrayApiPort = 10810;
-    private int _clashPort = 19090;
-    private int _mixedPort = 10828;
-    private string _clashSecret = string.Empty;
-
-    private WindowsProxyMode _activeProxyMode = WindowsProxyMode.Tun;
-    private string _activeEngineLabel = "Xray + TUN";
-    private bool _didAutoFallback;
-    private string? _autoFallbackNotice;
-    private bool _usesXray;
-    private bool _usesSingBox;
+    private int _dispatchSocksPort = 10808;
+    private int _dispatchHttpPort = 10809;
+    private int _xrayProxySocksPort = 10818;
+    private int _xrayProxyHttpPort = 10819;
+    private int _xrayDirectSocksPort = 10828;
+    private int _xrayDirectHttpPort = 10829;
+    private int _xrayApiPort = 10830;
 
     private long _lastObservedProxyUpload = -1;
     private long _lastObservedProxyDownload = -1;
@@ -65,25 +58,14 @@ public sealed class SingBoxCoreManager : IDisposable
     private int _xrayStatsBusy;
     private volatile string? _lastCoreError;
 
-    // Saved launch params for on-demand TUN -> System Proxy fallback
-    private ServerNode? _activeNode;
-    private bool _activeBypassIran = true;
-    private SplitTunnelMode _activeSplitMode = SplitTunnelMode.Off;
-    private List<string> _activeSplitProcesses = new();
-    private bool _activeDiscordVoiceBoost = true;
-    private string _activePhysicalDnsIp = "223.5.5.5";
-    private string? _activeResolvedServerIp;
-
     public event Action<string, LogLevel>? LogReceived;
     public event Action<string?>? CoreExited;
+    public event Action? SplitActivityChanged;
 
-    public int MixedPort => ActiveHttpProxyPort;
-    public int ActiveHttpProxyPort => _usesSingBox ? _mixedPort : _xrayHttpPort;
-    public int ActiveSocksProxyPort => _usesSingBox ? _mixedPort : _xraySocksPort;
-    public WindowsProxyMode ActiveProxyMode => _activeProxyMode;
-    public string ActiveEngineLabel => _activeEngineLabel;
-    public bool DidAutoFallback => _didAutoFallback;
-    public string? AutoFallbackNotice => _autoFallbackNotice;
+    public int ActiveHttpProxyPort => _dispatchHttpPort;
+    public int ActiveSocksProxyPort => _dispatchSocksPort;
+    public string ActiveEngineLabel => "Xray v26 • System Proxy";
+    public string CoreDirectory => _coreDir;
 
     public bool IsRunning
     {
@@ -91,12 +73,7 @@ public sealed class SingBoxCoreManager : IDisposable
         {
             lock (_procLock)
             {
-                var xrayAlive = IsProcessAlive(_xrayProcess);
-                var sbAlive = IsProcessAlive(_singBoxProcess);
-                if (_usesXray && _usesSingBox) return xrayAlive && sbAlive;
-                if (_usesXray) return xrayAlive;
-                if (_usesSingBox) return sbAlive;
-                return xrayAlive || sbAlive;
+                return IsProcessAlive(_xrayProcess) && _dispatcher.IsRunning;
             }
         }
     }
@@ -107,244 +84,139 @@ public sealed class SingBoxCoreManager : IDisposable
         _runtimeDir = Path.Combine(dataDir, "runtime");
         Directory.CreateDirectory(_runtimeDir);
         _systemProxy = new WindowsSystemProxyManager(_runtimeDir);
-
-        _clashHttp = new HttpClient(new HttpClientHandler { UseProxy = false })
-        {
-            Timeout = TimeSpan.FromSeconds(2)
-        };
+        _dispatcher = new SmartProxyDispatcher();
+        _dispatcher.LogReceived += (msg, lvl) => LogReceived?.Invoke(msg, lvl);
+        _dispatcher.ActivityChanged += () => SplitActivityChanged?.Invoke();
     }
-
-    public string CoreDirectory => _coreDir;
 
     public void CleanupStaleSystemProxyOnStartup()
     {
         _systemProxy.CleanupStaleProxyOnStartup();
     }
 
-    public bool IsCoreBinaryAvailable(WindowsProxyMode proxyMode, out string missingMessage)
+    public bool IsCoreBinaryAvailable(out string missingMessage)
     {
         var xrayExe = Path.Combine(_coreDir, "xray.exe");
-        var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
-        if (!File.Exists(xrayExe) && !File.Exists(singBoxExe))
+        if (!File.Exists(xrayExe))
         {
-            missingMessage = $"فایل هسته VPN (xray.exe / sing-box.exe) در مسیر {_coreDir} یافت نشد.";
+            missingMessage = $"فایل هسته Xray-core (xray.exe) در مسیر {_coreDir} یافت نشد.";
             return false;
         }
         missingMessage = string.Empty;
         return true;
     }
 
+    /// <summary>
+    /// Hot-reloads per-application Split Tunneling rules on the live SmartProxyDispatcher
+    /// without restarting Xray or dropping existing VPN sessions.
+    /// </summary>
+    public void UpdateSplitAppsLive(SplitTunnelMode splitMode, IEnumerable<string> splitProcesses)
+    {
+        _dispatcher.UpdateSplitRules(splitMode, splitProcesses);
+    }
+
+    public void UpdateSystemProxyBypassDomainsLive(IEnumerable<string>? directDomains)
+    {
+        _systemProxy.UpdateBypassDomains(directDomains);
+    }
+
+    public List<SplitActivityEntry> GetRecentSplitActivity(int maxItems = 12) =>
+        _dispatcher.GetRecentActivitySnapshot(maxItems);
+
     public async Task<(bool Ok, string? Error)> StartAsync(
         ServerNode node,
         bool bypassIran,
         SplitTunnelMode splitMode,
         IEnumerable<string> splitProcesses,
-        bool discordVoiceBoost,
-        WindowsProxyMode proxyMode = WindowsProxyMode.Tun)
+        IEnumerable<string>? directDomains = null,
+        IEnumerable<string>? proxyDomains = null)
     {
-        // Stop cleanly on background thread first (never deadlocks UI thread!)
         await StopAsync();
 
-        if (!IsCoreBinaryAvailable(proxyMode, out var missing))
+        if (!IsCoreBinaryAvailable(out var missing))
         {
             LogReceived?.Invoke(missing, LogLevel.Error);
             return (false, missing);
         }
 
-        var xrayExe = Path.Combine(_coreDir, "xray.exe");
-        var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
-        var wintunDll = Path.Combine(_coreDir, "wintun.dll");
-
-        var hasXray = File.Exists(xrayExe);
-        var hasSingBox = File.Exists(singBoxExe);
-        var hasWintun = File.Exists(wintunDll);
-        var preferXray = hasXray && XrayConfigBuilder.SupportsXray(node);
-
-        if (!preferXray && !hasSingBox)
+        if (!XrayConfigBuilder.SupportsXray(node))
         {
-            var err = $"پروتکل {node.Protocol} نیازمند فایل sing-box.exe است که در مسیر {_coreDir} یافت نشد.";
+            var err = $"پروتکل {node.Protocol} در هسته Xray-core ویندوز پشتیبانی نمی‌شود.";
             LogReceived?.Invoke(err, LogLevel.Error);
             return (false, err);
         }
 
+        var xrayExe = Path.Combine(_coreDir, "xray.exe");
+        var directList = directDomains?.ToList() ?? new List<string>();
+        var proxyList = proxyDomains?.ToList() ?? new List<string>();
+        var procList = splitProcesses?.ToList() ?? new List<string>();
+
         try
         {
-            await Task.Run(() =>
-            {
-                KillStaleCoreProcesses();
-                EnsureWindowsFirewallRulesOnce(xrayExe, singBoxExe);
-            });
+            await Task.Run(KillStaleCoreProcesses);
 
-            // Allow Windows Wintun adapter handle to release completely before recreating GloryTUN
-            if (proxyMode == WindowsProxyMode.Tun)
-            {
-                await Task.Delay(250);
-            }
-
-            // Detect physical NIC IPv4 DNS & pre-resolve server hostname WHILE TUN/SystemProxy are DOWN
             var physicalDnsIp = await Task.Run(DetectPhysicalDnsServerIp);
             var resolvedServerIp = await PreResolveServerIpv4Async(node.Host);
             LogReceived?.Invoke(
-                $"Bootstrap DNS={physicalDnsIp}, Server={(resolvedServerIp ?? node.Host)}:{node.Port}, RequestedMode={proxyMode}, Engine={(preferXray ? "Xray" : "sing-box")}",
+                $"Xray v26 System Proxy starting -> Server={(resolvedServerIp ?? node.Host)}:{node.Port}, DNS={physicalDnsIp}, Split={splitMode} ({procList.Count} apps, {directList.Count} direct / {proxyList.Count} proxy domains)",
                 LogLevel.Info
             );
 
-            _xraySocksPort = FindFreeLoopbackPort(10808);
-            _xrayHttpPort = FindFreeLoopbackPort(_xraySocksPort + 1);
-            _xrayApiPort = FindFreeLoopbackPort(_xrayHttpPort + 1);
-            _clashPort = FindFreeLoopbackPort(19090);
-            _mixedPort = FindFreeLoopbackPort(10828);
-            _clashSecret = Guid.NewGuid().ToString("N");
+            // Allocate 7 distinct free loopback ports
+            var usedPorts = new HashSet<int>();
+            _dispatchSocksPort = FindDistinctFreePort(10808, usedPorts);
+            _dispatchHttpPort = FindDistinctFreePort(10809, usedPorts);
+            _xrayProxySocksPort = FindDistinctFreePort(10818, usedPorts);
+            _xrayProxyHttpPort = FindDistinctFreePort(10819, usedPorts);
+            _xrayDirectSocksPort = FindDistinctFreePort(10828, usedPorts);
+            _xrayDirectHttpPort = FindDistinctFreePort(10829, usedPorts);
+            _xrayApiPort = FindDistinctFreePort(10830, usedPorts);
 
-            _activeProxyMode = proxyMode;
-            _didAutoFallback = false;
-            _autoFallbackNotice = null;
-            _usesXray = false;
-            _usesSingBox = false;
             _lastObservedProxyUpload = -1;
             _lastObservedProxyDownload = -1;
             _lastTrafficSampleUtc = DateTimeOffset.MinValue;
             _lastCoreError = null;
             _intentionalStop = false;
 
-            _activeNode = node;
-            _activeBypassIran = bypassIran;
-            _activeSplitMode = splitMode;
-            _activeSplitProcesses = splitProcesses.ToList();
-            _activeDiscordVoiceBoost = discordVoiceBoost;
-            _activePhysicalDnsIp = physicalDnsIp;
-            _activeResolvedServerIp = resolvedServerIp;
-
-            if (preferXray)
+            var (xrayOk, xrayErr) = await StartXrayCoreAsync(
+                xrayExe: xrayExe,
+                node: node,
+                bypassIran: bypassIran,
+                physicalDnsIp: physicalDnsIp,
+                resolvedServerIp: resolvedServerIp,
+                directDomains: directList,
+                proxyDomains: proxyList
+            );
+            if (!xrayOk)
             {
-                // =========================================================================
-                // PATH A: Official Xray-core (v2rayN parity) + optional sing-box Wintun TUN
-                // =========================================================================
-                var canTryTun = proxyMode == WindowsProxyMode.Tun && hasSingBox && hasWintun;
-
-                // Start Xray-core first (handles VLESS/XHTTP/Reality/Vision/WS/gRPC/VMess/Trojan/SS)
-                var (xrayOk, xrayErr) = await StartXrayCoreAsync(
-                    xrayExe: xrayExe,
-                    node: node,
-                    bypassIran: bypassIran,
-                    physicalDnsIp: physicalDnsIp,
-                    resolvedServerIp: resolvedServerIp
-                );
-                if (!xrayOk)
-                {
-                    await StopAsync();
-                    return (false, xrayErr ?? "اجرای هسته Xray-core ناموفق بود.");
-                }
-
-                if (proxyMode == WindowsProxyMode.Tun)
-                {
-                    if (!canTryTun)
-                    {
-                        var reason = !hasWintun
-                            ? "درایور wintun.dll یافت نشد؛ اتصال به صورت خودکار به حالت System Proxy منتقل شد."
-                            : "فایل sing-box.exe برای TUN یافت نشد؛ اتصال به صورت خودکار به حالت System Proxy منتقل شد.";
-                        return await ActivateXraySystemProxyFallbackAsync(node, reason);
-                    }
-
-                    // Start sing-box Wintun TUN chained into Xray SOCKS5 inbound
-                    var tunBypassServerIp = resolvedServerIp ?? (IPAddress.TryParse(node.Host?.Trim('[', ']'), out var literalIp) && literalIp.AddressFamily == AddressFamily.InterNetwork ? literalIp.ToString() : null);
-                    var (tunOk, tunErr) = await StartSingBoxTunToXrayAsync(
-                        singBoxExe: singBoxExe,
-                        bypassIran: bypassIran,
-                        splitMode: splitMode,
-                        splitProcesses: _activeSplitProcesses,
-                        discordVoiceBoost: discordVoiceBoost,
-                        physicalDnsIp: physicalDnsIp,
-                        resolvedServerIp: tunBypassServerIp
-                    );
-
-                    if (!tunOk)
-                    {
-                        LogReceived?.Invoke($"TUN layer failed ({tunErr}); falling back automatically to Xray System Proxy...", LogLevel.Warn);
-                        StopSingBoxOnly();
-                        var notice = "حالت TUN روی این ویندوز فعال نشد؛ اتصال به صورت خودکار روی System Proxy (Xray) برقرار شد.";
-                        return await ActivateXraySystemProxyFallbackAsync(node, notice);
-                    }
-
-                    _activeProxyMode = WindowsProxyMode.Tun;
-                    _activeEngineLabel = "Xray + TUN";
-                    LogReceived?.Invoke(
-                        $"Xray + Wintun TUN active (xray=127.0.0.1:{_xraySocksPort}, mixed=127.0.0.1:{_mixedPort}) -> {node.Remark} [{node.Protocol}] (Split={splitMode}, BypassIran={bypassIran})",
-                        LogLevel.Success
-                    );
-                    return (true, null);
-                }
-                else
-                {
-                    // Explicit System Proxy mode directly on Xray-core (exactly like v2rayN!)
-                    if (!_systemProxy.Enable(_xrayHttpPort, out var spErr))
-                    {
-                        await StopAsync();
-                        return (false, $"فعال‌سازی System Proxy ناموفق بود: {spErr}");
-                    }
-                    _activeProxyMode = WindowsProxyMode.SystemProxy;
-                    _activeEngineLabel = "Xray + Proxy";
-                    LogReceived?.Invoke(
-                        $"Xray System Proxy active on 127.0.0.1:{_xrayHttpPort} -> {node.Remark} [{node.Protocol}] (BypassIran={bypassIran})",
-                        LogLevel.Success
-                    );
-                    return (true, null);
-                }
+                await StopAsync();
+                return (false, xrayErr ?? "اجرای هسته Xray-core ناموفق بود.");
             }
-            else
+
+            // Start zero-admin PID-aware SmartProxyDispatcher in front of Xray's proxy/direct inbounds
+            _dispatcher.Start(
+                dispatchHttpPort: _dispatchHttpPort,
+                dispatchSocksPort: _dispatchSocksPort,
+                xrayProxyHttpPort: _xrayProxyHttpPort,
+                xrayDirectHttpPort: _xrayDirectHttpPort,
+                xrayProxySocksPort: _xrayProxySocksPort,
+                xrayDirectSocksPort: _xrayDirectSocksPort,
+                splitMode: splitMode,
+                splitProcesses: procList
+            );
+
+            // Point Windows System Proxy at SmartProxyDispatcher HTTP port + mirror custom direct domains
+            if (!_systemProxy.Enable(_dispatchHttpPort, out var spErr, directList))
             {
-                // =========================================================================
-                // PATH B: Direct sing-box core (Hysteria2 / TUIC or when xray.exe absent)
-                // =========================================================================
-                var requestedMode = proxyMode;
-                if (requestedMode == WindowsProxyMode.Tun && !hasWintun)
-                {
-                    LogReceived?.Invoke("wintun.dll missing for sing-box TUN; auto-falling back to System Proxy.", LogLevel.Warn);
-                    requestedMode = WindowsProxyMode.SystemProxy;
-                    _didAutoFallback = true;
-                    _autoFallbackNotice = "درایور wintun.dll یافت نشد؛ اتصال به صورت خودکار روی System Proxy برقرار شد.";
-                }
-
-                var (sbOk, sbErr) = await StartDirectSingBoxAsync(
-                    singBoxExe: singBoxExe,
-                    node: node,
-                    bypassIran: bypassIran,
-                    splitMode: splitMode,
-                    splitProcesses: _activeSplitProcesses,
-                    discordVoiceBoost: discordVoiceBoost,
-                    proxyMode: requestedMode,
-                    physicalDnsIp: physicalDnsIp,
-                    resolvedServerIp: resolvedServerIp
-                );
-
-                if (!sbOk && requestedMode == WindowsProxyMode.Tun)
-                {
-                    LogReceived?.Invoke($"Direct sing-box TUN failed ({sbErr}); retrying automatically in System Proxy mode...", LogLevel.Warn);
-                    StopSingBoxOnly();
-                    _didAutoFallback = true;
-                    _autoFallbackNotice = "حالت TUN روی این ویندوز فعال نشد؛ اتصال به صورت خودکار روی System Proxy برقرار شد.";
-
-                    (sbOk, sbErr) = await StartDirectSingBoxAsync(
-                        singBoxExe: singBoxExe,
-                        node: node,
-                        bypassIran: bypassIran,
-                        splitMode: splitMode,
-                        splitProcesses: _activeSplitProcesses,
-                        discordVoiceBoost: discordVoiceBoost,
-                        proxyMode: WindowsProxyMode.SystemProxy,
-                        physicalDnsIp: physicalDnsIp,
-                        resolvedServerIp: resolvedServerIp
-                    );
-                }
-
-                if (!sbOk)
-                {
-                    await StopAsync();
-                    return (false, sbErr ?? "اجرای هسته sing-box ناموفق بود.");
-                }
-
-                return (true, null);
+                await StopAsync();
+                return (false, $"فعال‌سازی پروکسی سیستم ویندوز ناموفق بود: {spErr}");
             }
+
+            LogReceived?.Invoke(
+                $"Connected via Xray v26 System Proxy (HTTP=127.0.0.1:{_dispatchHttpPort}, SOCKS5=127.0.0.1:{_dispatchSocksPort}) -> {node.Remark} [{node.Protocol}]",
+                LogLevel.Success
+            );
+            return (true, null);
         }
         catch (Exception ex)
         {
@@ -354,100 +226,32 @@ public sealed class SingBoxCoreManager : IDisposable
         }
     }
 
-    /// <summary>
-    /// Called by MainWindow when post-connect TUN probe fails while underlying Xray/proxy may work:
-    /// cleanly drops the Wintun TUN layer and activates Windows System Proxy without disconnecting Xray.
-    /// </summary>
-    public async Task<(bool Ok, string? Notice)> FallbackToSystemProxyIfTunAsync(CancellationToken ct = default)
-    {
-        if (!IsRunning || _activeProxyMode != WindowsProxyMode.Tun)
-            return (false, null);
-
-        if (_usesXray && IsProcessAlive(_xrayProcess))
-        {
-            // Verify direct Xray HTTP/SOCKS proxy actually reaches the internet first
-            var (directDelay, _) = await ProbeProxyEndpointsAsync(_xrayHttpPort, _xraySocksPort, ct).ConfigureAwait(false);
-            if (directDelay <= 0) return (false, null);
-
-            StopSingBoxOnly();
-            await Task.Delay(150, ct).ConfigureAwait(false);
-            if (!_systemProxy.Enable(_xrayHttpPort, out _))
-                return (false, null);
-
-            _activeProxyMode = WindowsProxyMode.SystemProxy;
-            _activeEngineLabel = "Xray + Proxy";
-            _didAutoFallback = true;
-            _autoFallbackNotice = "مسیریابی TUN پاسخ نداد؛ اتصال به صورت خودکار به System Proxy (Xray) منتقل شد.";
-            LogReceived?.Invoke($"Auto-fallback to Xray System Proxy succeeded ({directDelay} ms).", LogLevel.Warn);
-            return (true, _autoFallbackNotice);
-        }
-
-        if (_usesSingBox && _activeNode != null)
-        {
-            var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
-            StopSingBoxOnly();
-            await Task.Delay(200, ct).ConfigureAwait(false);
-            var (ok, _) = await StartDirectSingBoxAsync(
-                singBoxExe: singBoxExe,
-                node: _activeNode,
-                bypassIran: _activeBypassIran,
-                splitMode: _activeSplitMode,
-                splitProcesses: _activeSplitProcesses,
-                discordVoiceBoost: _activeDiscordVoiceBoost,
-                proxyMode: WindowsProxyMode.SystemProxy,
-                physicalDnsIp: _activePhysicalDnsIp,
-                resolvedServerIp: _activeResolvedServerIp
-            ).ConfigureAwait(false);
-
-            if (ok)
-            {
-                _didAutoFallback = true;
-                _autoFallbackNotice = "مسیریابی TUN پاسخ نداد؛ اتصال به صورت خودکار به System Proxy منتقل شد.";
-                return (true, _autoFallbackNotice);
-            }
-        }
-
-        return (false, null);
-    }
-
-    private async Task<(bool Ok, string? Error)> ActivateXraySystemProxyFallbackAsync(ServerNode node, string notice)
-    {
-        if (!_systemProxy.Enable(_xrayHttpPort, out var spErr))
-        {
-            await StopAsync();
-            return (false, $"فعال‌سازی System Proxy ناموفق بود: {spErr}");
-        }
-        _activeProxyMode = WindowsProxyMode.SystemProxy;
-        _activeEngineLabel = "Xray + Proxy";
-        _didAutoFallback = true;
-        _autoFallbackNotice = notice;
-        LogReceived?.Invoke(
-            $"Auto-fallback -> Xray System Proxy on 127.0.0.1:{_xrayHttpPort} -> {node.Remark} [{node.Protocol}]",
-            LogLevel.Warn
-        );
-        return (true, null);
-    }
-
     private async Task<(bool Ok, string? Error)> StartXrayCoreAsync(
         string xrayExe,
         ServerNode node,
         bool bypassIran,
         string physicalDnsIp,
-        string? resolvedServerIp)
+        string? resolvedServerIp,
+        List<string> directDomains,
+        List<string> proxyDomains)
     {
         var configPath = Path.Combine(_runtimeDir, "active_xray_config.json");
         var configJson = XrayConfigBuilder.BuildJson(
             node: node,
             coreDir: _coreDir,
             bypassIran: bypassIran,
-            socksPort: _xraySocksPort,
-            httpPort: _xrayHttpPort,
+            socksPort: _xrayProxySocksPort,
+            httpPort: _xrayProxyHttpPort,
             apiPort: _xrayApiPort,
             physicalDnsIp: physicalDnsIp,
             resolvedServerIp: resolvedServerIp,
-            useGeoAssets: true
+            useGeoAssets: true,
+            directSocksPort: _xrayDirectSocksPort,
+            directHttpPort: _xrayDirectHttpPort,
+            directDomains: directDomains,
+            proxyDomains: proxyDomains
         );
-        await File.WriteAllTextAsync(configPath, configJson);
+        await File.WriteAllTextAsync(configPath, configJson, Utf8NoBom);
 
         var (checkOk, checkErr) = await RunXrayConfigTestAsync(xrayExe, configPath);
         if (!checkOk)
@@ -457,14 +261,18 @@ public sealed class SingBoxCoreManager : IDisposable
                 node: node,
                 coreDir: _coreDir,
                 bypassIran: bypassIran,
-                socksPort: _xraySocksPort,
-                httpPort: _xrayHttpPort,
+                socksPort: _xrayProxySocksPort,
+                httpPort: _xrayProxyHttpPort,
                 apiPort: _xrayApiPort,
                 physicalDnsIp: physicalDnsIp,
                 resolvedServerIp: resolvedServerIp,
-                useGeoAssets: false
+                useGeoAssets: false,
+                directSocksPort: _xrayDirectSocksPort,
+                directHttpPort: _xrayDirectHttpPort,
+                directDomains: directDomains,
+                proxyDomains: proxyDomains
             );
-            await File.WriteAllTextAsync(configPath, configJson);
+            await File.WriteAllTextAsync(configPath, configJson, Utf8NoBom);
             (checkOk, checkErr) = await RunXrayConfigTestAsync(xrayExe, configPath);
         }
 
@@ -488,7 +296,7 @@ public sealed class SingBoxCoreManager : IDisposable
 
         var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
         AttachProcessLogging(proc, "Xray");
-        proc.Exited += (_, _) => OnCoreProcessExited(proc, "Xray-core");
+        proc.Exited += (_, _) => OnCoreProcessExited(proc);
 
         if (!proc.Start())
         {
@@ -499,13 +307,11 @@ public sealed class SingBoxCoreManager : IDisposable
         lock (_procLock)
         {
             _xrayProcess = proc;
-            _usesXray = true;
         }
 
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
 
-        // Wait up to 5s for Xray's local SOCKS5/HTTP listeners to come up
         for (var i = 0; i < 20; i++)
         {
             if (!IsProcessAlive(proc))
@@ -515,233 +321,19 @@ public sealed class SingBoxCoreManager : IDisposable
                     : "هسته Xray بلافاصله بسته شد. بخش لاگ را بررسی کنید.";
                 return (false, errDetail);
             }
-            if (await ProbeTcpPortAsync(_xraySocksPort) && await ProbeTcpPortAsync(_xrayHttpPort))
+            if (await ProbeTcpPortAsync(_xrayProxySocksPort) &&
+                await ProbeTcpPortAsync(_xrayProxyHttpPort) &&
+                await ProbeTcpPortAsync(_xrayDirectSocksPort) &&
+                await ProbeTcpPortAsync(_xrayDirectHttpPort))
             {
                 return (true, null);
             }
-            await Task.Delay(250);
+            await Task.Delay(200);
         }
 
         if (!IsProcessAlive(proc))
         {
             return (false, _lastCoreError ?? "هسته Xray هنگام راه‌اندازی متوقف شد.");
-        }
-
-        return (true, null);
-    }
-
-    private async Task<(bool Ok, string? Error)> StartSingBoxTunToXrayAsync(
-        string singBoxExe,
-        bool bypassIran,
-        SplitTunnelMode splitMode,
-        IEnumerable<string> splitProcesses,
-        bool discordVoiceBoost,
-        string physicalDnsIp,
-        string? resolvedServerIp)
-    {
-        var configPath = Path.Combine(_runtimeDir, "active_tun_config.json");
-        var configJson = SingBoxConfigBuilder.BuildTunToXrayJson(
-            xraySocksPort: _xraySocksPort,
-            coreDir: _coreDir,
-            bypassIran: bypassIran,
-            splitMode: splitMode,
-            selectedProcesses: splitProcesses,
-            discordVoiceBoost: discordVoiceBoost,
-            clashApiPort: _clashPort,
-            clashApiSecret: _clashSecret,
-            mixedProxyPort: _mixedPort,
-            physicalDnsIp: physicalDnsIp,
-            resolvedServerIp: resolvedServerIp,
-            useRuleSets: true
-        );
-        await File.WriteAllTextAsync(configPath, configJson);
-
-        var (checkOk, checkErr) = await RunSingBoxConfigCheckAsync(singBoxExe, configPath);
-        if (!checkOk && bypassIran)
-        {
-            LogReceived?.Invoke($"TUN config check failed with .srs rule-sets ({checkErr}); retrying with built-in Iran rules...", LogLevel.Warn);
-            configJson = SingBoxConfigBuilder.BuildTunToXrayJson(
-                xraySocksPort: _xraySocksPort,
-                coreDir: _coreDir,
-                bypassIran: bypassIran,
-                splitMode: splitMode,
-                selectedProcesses: splitProcesses,
-                discordVoiceBoost: discordVoiceBoost,
-                clashApiPort: _clashPort,
-                clashApiSecret: _clashSecret,
-                mixedProxyPort: _mixedPort,
-                physicalDnsIp: physicalDnsIp,
-                resolvedServerIp: resolvedServerIp,
-                useRuleSets: false
-            );
-            await File.WriteAllTextAsync(configPath, configJson);
-            (checkOk, checkErr) = await RunSingBoxConfigCheckAsync(singBoxExe, configPath);
-        }
-
-        if (!checkOk)
-        {
-            return (false, $"TUN config check failed: {checkErr}");
-        }
-
-        return await LaunchAndVerifySingBoxAsync(singBoxExe, configPath, isTun: true);
-    }
-
-    private async Task<(bool Ok, string? Error)> StartDirectSingBoxAsync(
-        string singBoxExe,
-        ServerNode node,
-        bool bypassIran,
-        SplitTunnelMode splitMode,
-        IEnumerable<string> splitProcesses,
-        bool discordVoiceBoost,
-        WindowsProxyMode proxyMode,
-        string physicalDnsIp,
-        string? resolvedServerIp)
-    {
-        var configPath = Path.Combine(_runtimeDir, "active_config.json");
-        var configJson = SingBoxConfigBuilder.BuildJson(
-            node: node,
-            coreDir: _coreDir,
-            bypassIran: bypassIran,
-            splitMode: splitMode,
-            selectedProcesses: splitProcesses,
-            discordVoiceBoost: discordVoiceBoost,
-            clashApiPort: _clashPort,
-            clashApiSecret: _clashSecret,
-            mixedProxyPort: _mixedPort,
-            proxyMode: proxyMode,
-            physicalDnsIp: physicalDnsIp,
-            resolvedServerIp: resolvedServerIp,
-            useRuleSets: true
-        );
-        await File.WriteAllTextAsync(configPath, configJson);
-
-        var (checkOk, checkErr) = await RunSingBoxConfigCheckAsync(singBoxExe, configPath);
-        if (!checkOk && bypassIran)
-        {
-            LogReceived?.Invoke($"sing-box config check failed with .srs ({checkErr}); retrying with built-in Iran rules...", LogLevel.Warn);
-            configJson = SingBoxConfigBuilder.BuildJson(
-                node: node,
-                coreDir: _coreDir,
-                bypassIran: bypassIran,
-                splitMode: splitMode,
-                selectedProcesses: splitProcesses,
-                discordVoiceBoost: discordVoiceBoost,
-                clashApiPort: _clashPort,
-                clashApiSecret: _clashSecret,
-                mixedProxyPort: _mixedPort,
-                proxyMode: proxyMode,
-                physicalDnsIp: physicalDnsIp,
-                resolvedServerIp: resolvedServerIp,
-                useRuleSets: false
-            );
-            await File.WriteAllTextAsync(configPath, configJson);
-            (checkOk, checkErr) = await RunSingBoxConfigCheckAsync(singBoxExe, configPath);
-        }
-
-        if (!checkOk)
-        {
-            LogReceived?.Invoke($"Config validation failed: {checkErr}", LogLevel.Error);
-            return (false, $"تنظیمات این سرور معتبر نیست: {checkErr}");
-        }
-
-        var (ok, err) = await LaunchAndVerifySingBoxAsync(singBoxExe, configPath, isTun: proxyMode == WindowsProxyMode.Tun);
-        if (!ok) return (false, err);
-
-        _activeProxyMode = proxyMode;
-        if (proxyMode == WindowsProxyMode.SystemProxy)
-        {
-            if (!_systemProxy.Enable(_mixedPort, out var spErr))
-            {
-                StopSingBoxOnly();
-                return (false, $"فعال‌سازی System Proxy ناموفق بود: {spErr}");
-            }
-            _activeEngineLabel = "sing-box + Proxy";
-            LogReceived?.Invoke($"sing-box System Proxy active on 127.0.0.1:{_mixedPort} -> {node.Remark} [{node.Protocol}]", LogLevel.Success);
-        }
-        else
-        {
-            _activeEngineLabel = "sing-box + TUN";
-            LogReceived?.Invoke($"sing-box TUN active (mixed=127.0.0.1:{_mixedPort}) -> {node.Remark} [{node.Protocol}]", LogLevel.Success);
-        }
-        return (true, null);
-    }
-
-    private async Task<(bool Ok, string? Error)> LaunchAndVerifySingBoxAsync(string singBoxExe, string configPath, bool isTun)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = singBoxExe,
-            Arguments = $"run -c \"{configPath}\"",
-            WorkingDirectory = _coreDir,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-
-        var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        AttachProcessLogging(proc, "TUN");
-        proc.Exited += (_, _) => OnCoreProcessExited(proc, "sing-box");
-
-        if (!proc.Start())
-        {
-            proc.Dispose();
-            return (false, "اجرای هسته sing-box ناموفق بود.");
-        }
-
-        lock (_procLock)
-        {
-            _singBoxProcess = proc;
-            _usesSingBox = true;
-        }
-
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-
-        // Wait up to 5s for Clash API or Mixed inbound listener
-        var apiReady = false;
-        for (var i = 0; i < 20; i++)
-        {
-            if (!IsProcessAlive(proc))
-            {
-                var errDetail = !string.IsNullOrWhiteSpace(_lastCoreError)
-                    ? $"هسته TUN بسته شد: {_lastCoreError}"
-                    : "هسته TUN بلافاصله بسته شد.";
-                return (false, errDetail);
-            }
-            if (await ProbeClashApiAsync() || await ProbeTcpPortAsync(_mixedPort))
-            {
-                apiReady = true;
-                break;
-            }
-            await Task.Delay(250);
-        }
-
-        if (!IsProcessAlive(proc))
-        {
-            return (false, _lastCoreError ?? "هسته TUN هنگام راه‌اندازی متوقف شد.");
-        }
-
-        // Verify Wintun interface GloryTUN is actually UP when TUN mode was requested
-        if (isTun)
-        {
-            var tunUp = false;
-            for (var i = 0; i < 8; i++)
-            {
-                if (!IsProcessAlive(proc)) return (false, _lastCoreError ?? "هسته TUN هنگام ایجاد کارت شبکه متوقف شد.");
-                if (IsGloryTunInterfaceUp())
-                {
-                    tunUp = true;
-                    break;
-                }
-                await Task.Delay(250);
-            }
-
-            if (!tunUp)
-            {
-                LogReceived?.Invoke($"GloryTUN network adapter did not come UP (apiReady={apiReady}).", LogLevel.Warn);
-                return (false, "کارت شبکه مجازی GloryTUN ایجاد نشد.");
-            }
         }
 
         return (true, null);
@@ -780,67 +372,39 @@ public sealed class SingBoxCoreManager : IDisposable
         };
     }
 
-    private void OnCoreProcessExited(Process exitedProc, string coreName)
+    private void OnCoreProcessExited(Process exitedProc)
     {
         if (_intentionalStop) return;
-
-        // Ignore exit if this process was already intentionally swapped out (e.g., TUN -> System Proxy fallback)
-        bool isActiveTracked;
+        bool isActive;
         lock (_procLock)
         {
-            isActiveTracked = ReferenceEquals(exitedProc, _xrayProcess) || ReferenceEquals(exitedProc, _singBoxProcess);
+            isActive = ReferenceEquals(exitedProc, _xrayProcess);
         }
-        if (!isActiveTracked) return;
+        if (!isActive) return;
 
         StopSyncInternal();
         int exitCode = -1;
         try { exitCode = exitedProc.ExitCode; } catch { }
-        CoreExited?.Invoke(exitCode == 0 ? null : $"هسته {coreName} با کد {exitCode} متوقف شد.");
+        CoreExited?.Invoke(exitCode == 0 ? null : $"هسته Xray-core با کد {exitCode} متوقف شد.");
     }
 
-    /// <summary>
-    /// Non-blocking, deadlock-free core termination safe to invoke from UI thread.
-    /// </summary>
-    public Task StopAsync()
-    {
-        return Task.Run(StopSyncInternal);
-    }
+    public Task StopAsync() => Task.Run(StopSyncInternal);
 
-    public void StopImmediateForExit()
-    {
-        StopSyncInternal();
-    }
-
-    private void StopSingBoxOnly()
-    {
-        Process? sbToKill;
-        lock (_procLock)
-        {
-            sbToKill = _singBoxProcess;
-            _singBoxProcess = null;
-            _usesSingBox = false;
-        }
-        KillProcessSafely(sbToKill);
-    }
+    public void StopImmediateForExit() => StopSyncInternal();
 
     private void StopSyncInternal()
     {
         _intentionalStop = true;
         _systemProxy.Disable();
+        _dispatcher.Stop();
 
         Process? xrayToKill;
-        Process? sbToKill;
         lock (_procLock)
         {
             xrayToKill = _xrayProcess;
-            sbToKill = _singBoxProcess;
             _xrayProcess = null;
-            _singBoxProcess = null;
-            _usesXray = false;
-            _usesSingBox = false;
         }
 
-        KillProcessSafely(sbToKill);
         KillProcessSafely(xrayToKill);
 
         _lastObservedProxyUpload = -1;
@@ -874,21 +438,15 @@ public sealed class SingBoxCoreManager : IDisposable
         catch { return false; }
     }
 
-    /// <summary>
-    /// Measures real end-to-end HTTP delay through the active proxy pipeline.
-    /// </summary>
     public async Task<(int DelayMs, string? Error)> TestRealTunnelDelayAsync(CancellationToken ct = default)
     {
         if (!IsRunning) return (-1, "Core is not running");
-        return await ProbeProxyEndpointsAsync(ActiveHttpProxyPort, ActiveSocksProxyPort, ct).ConfigureAwait(false);
+        return await ProbeProxyEndpointsAsync(_dispatchHttpPort, _dispatchSocksPort, ct).ConfigureAwait(false);
     }
 
     private async Task<(int DelayMs, string? Error)> ProbeProxyEndpointsAsync(int httpPort, int socksPort, CancellationToken ct)
     {
-        var proxyUrls = httpPort == socksPort
-            ? new[] { $"http://127.0.0.1:{httpPort}", $"socks5://127.0.0.1:{socksPort}" }
-            : new[] { $"http://127.0.0.1:{httpPort}", $"socks5://127.0.0.1:{socksPort}" };
-
+        var proxyUrls = new[] { $"http://127.0.0.1:{httpPort}", $"socks5://127.0.0.1:{socksPort}" };
         var testUrls = new[]
         {
             "http://cp.cloudflare.com/generate_204",
@@ -961,49 +519,8 @@ public sealed class SingBoxCoreManager : IDisposable
     {
         if (!IsRunning) return new LiveTrafficSample(0, 0, 0, 0);
 
-        // When sing-box is active (TUN mode or direct sing-box), read fast in-memory Clash API totals
-        if (_usesSingBox)
-        {
-            return await SampleClashApiTrafficAsync();
-        }
-
-        // When running pure Xray-core System Proxy mode, poll Xray StatsService every ~2s
-        if (_usesXray)
-        {
-            return await SampleXrayStatsTrafficAsync();
-        }
-
-        return new LiveTrafficSample(0, 0, 0, 0);
-    }
-
-    private async Task<LiveTrafficSample> SampleClashApiTrafficAsync()
-    {
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_clashPort}/connections");
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _clashSecret);
-            using var resp = await _clashHttp.SendAsync(req);
-            if (!resp.IsSuccessStatusCode) return new LiveTrafficSample(0, 0, 0, 0);
-
-            var body = await resp.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(body);
-            var root = doc.RootElement;
-
-            var totalUp = root.TryGetProperty("uploadTotal", out var u) && u.TryGetInt64(out var uv) ? uv : 0L;
-            var totalDown = root.TryGetProperty("downloadTotal", out var d) && d.TryGetInt64(out var dv) ? dv : 0L;
-
-            return ComputeTrafficDelta(totalUp, totalDown);
-        }
-        catch
-        {
-            return new LiveTrafficSample(0, 0, 0, 0);
-        }
-    }
-
-    private async Task<LiveTrafficSample> SampleXrayStatsTrafficAsync()
-    {
         var now = DateTimeOffset.UtcNow;
-        if (_lastTrafficSampleUtc != DateTimeOffset.MinValue && (now - _lastTrafficSampleUtc).TotalMilliseconds < 1800)
+        if (_lastTrafficSampleUtc != DateTimeOffset.MinValue && (now - _lastTrafficSampleUtc).TotalMilliseconds < 1500)
         {
             return new LiveTrafficSample(0, 0, 0, 0);
         }
@@ -1078,157 +595,70 @@ public sealed class SingBoxCoreManager : IDisposable
         _lastObservedProxyDownload = totalDown;
         _lastTrafficSampleUtc = now;
 
-        var upPerSec = (long)(dTx / elapsedSec);
-        var downPerSec = (long)(dRx / elapsedSec);
-        return new LiveTrafficSample(upPerSec, downPerSec, dTx, dRx);
+        return new LiveTrafficSample((long)(dTx / elapsedSec), (long)(dRx / elapsedSec), dTx, dRx);
     }
 
-    private static bool IsGloryTunInterfaceUp()
+    private async Task<(bool Ok, string? Error)> RunXrayConfigTestAsync(string xrayExe, string configPath)
     {
         try
         {
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            var psi = new ProcessStartInfo
             {
-                if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                var name = (nic.Name + " " + nic.Description).ToLowerInvariant();
-                if (name.Contains("glorytun") || name.Contains("wintun"))
-                {
-                    return true;
-                }
-            }
-        }
-        catch { }
-        return false;
-    }
-
-    private void EnsureWindowsFirewallRulesOnce(string xrayExe, string singBoxExe)
-    {
-        if (_firewallRulesAttempted) return;
-        _firewallRulesAttempted = true;
-
-        try
-        {
-            if (File.Exists(xrayExe))
-            {
-                TryAddFirewallRule("GloryVPN-Xray-Core", xrayExe);
-            }
-            if (File.Exists(singBoxExe))
-            {
-                TryAddFirewallRule("GloryVPN-SingBox-TUN", singBoxExe);
-            }
-        }
-        catch { }
-    }
-
-    private static void TryAddFirewallRule(string ruleName, string exePath)
-    {
-        try
-        {
-            // Check if rule already exists first to avoid duplicate firewall entries
-            var showPsi = new ProcessStartInfo
-            {
-                FileName = "netsh",
-                Arguments = $"advfirewall firewall show rule name=\"{ruleName}\"",
+                FileName = xrayExe,
+                Arguments = $"run -test -c \"{configPath}\"",
+                WorkingDirectory = _coreDir,
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            using (var showProc = Process.Start(showPsi))
-            {
-                if (showProc != null)
-                {
-                    showProc.WaitForExit(1200);
-                    if (showProc.ExitCode == 0) return;
-                }
-            }
+            psi.Environment["XRAY_LOCATION_ASSET"] = _coreDir;
+            using var p = Process.Start(psi);
+            if (p == null) return (false, "Cannot launch xray.exe");
 
-            var addPsi = new ProcessStartInfo
-            {
-                FileName = "netsh",
-                Arguments = $"advfirewall firewall add rule name=\"{ruleName}\" dir=in action=allow program=\"{exePath}\" enable=yes profile=any",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var addProc = Process.Start(addPsi);
-            addProc?.WaitForExit(1500);
+            using var cts = new CancellationTokenSource(8000);
+            var stderrTask = p.StandardError.ReadToEndAsync(cts.Token);
+            var stdoutTask = p.StandardOutput.ReadToEndAsync(cts.Token);
+            await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
 
-            var outPsi = new ProcessStartInfo
-            {
-                FileName = "netsh",
-                Arguments = $"advfirewall firewall add rule name=\"{ruleName}-Out\" dir=out action=allow program=\"{exePath}\" enable=yes profile=any",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var outProc = Process.Start(outPsi);
-            outProc?.WaitForExit(1500);
+            if (p.ExitCode == 0) return (true, null);
+            var combined = (stderr + "\n" + stdout).Trim();
+            return (false, string.IsNullOrWhiteSpace(combined) ? $"ExitCode {p.ExitCode}" : combined);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
     }
 
-    private static string DetectPhysicalDnsServerIp()
+    private static async Task<bool> ProbeTcpPortAsync(int port)
     {
         try
         {
-            var candidates = new List<(int Priority, string Ip)>();
-            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (nic.OperationalStatus != OperationalStatus.Up) continue;
-                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-
-                var name = (nic.Name + " " + nic.Description).ToLowerInvariant();
-                if (name.Contains("glorytun") || name.Contains("wintun") || name.Contains("tap-") ||
-                    name.Contains("wireguard") || name.Contains("vethernet") || name.Contains("wsl") ||
-                    name.Contains("hyper-v") || name.Contains("vmware") || name.Contains("virtualbox") ||
-                    name.Contains("zerotier") || name.Contains("tailscale") || name.Contains("bluetooth"))
-                {
-                    continue;
-                }
-
-                var props = nic.GetIPProperties();
-                var hasGateway = props.GatewayAddresses.Any(g =>
-                    g.Address.AddressFamily == AddressFamily.InterNetwork &&
-                    !g.Address.Equals(IPAddress.Any));
-
-                foreach (var dns in props.DnsAddresses)
-                {
-                    if (dns.AddressFamily != AddressFamily.InterNetwork) continue;
-                    if (IPAddress.IsLoopback(dns) || dns.Equals(IPAddress.Any)) continue;
-                    var ipStr = dns.ToString();
-                    if (ipStr.StartsWith("198.18.", StringComparison.Ordinal) || ipStr.StartsWith("169.254.", StringComparison.Ordinal))
-                        continue;
-
-                    var priority = hasGateway ? 0 : 1;
-                    candidates.Add((priority, ipStr));
-                }
-            }
-
-            var best = candidates.OrderBy(c => c.Priority).FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(best.Ip))
-            {
-                return best.Ip;
-            }
+            using var tcp = new TcpClient();
+            using var cts = new CancellationTokenSource(350);
+            await tcp.ConnectAsync(IPAddress.Loopback, port, cts.Token).ConfigureAwait(false);
+            return tcp.Connected;
         }
-        catch { }
-
-        return "223.5.5.5";
+        catch
+        {
+            return false;
+        }
     }
 
-    private static async Task<string?> PreResolveServerIpv4Async(string host)
+    private static async Task<string?> PreResolveServerIpv4Async(string? host)
     {
-        var cleaned = (host ?? string.Empty).Trim().Trim('[', ']');
-        if (string.IsNullOrWhiteSpace(cleaned)) return null;
-        if (IPAddress.TryParse(cleaned, out _)) return null;
+        var clean = (host ?? string.Empty).Trim().Trim('[', ']');
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+        if (IPAddress.TryParse(clean, out _)) return null;
 
         try
         {
-            using var cts = new CancellationTokenSource(2500);
-            var addrs = await Dns.GetHostAddressesAsync(cleaned, AddressFamily.InterNetwork, cts.Token).ConfigureAwait(false);
-            foreach (var addr in addrs)
+            using var cts = new CancellationTokenSource(2200);
+            var addresses = await Dns.GetHostAddressesAsync(clean, cts.Token).ConfigureAwait(false);
+            foreach (var addr in addresses)
             {
                 if (addr.AddressFamily == AddressFamily.InterNetwork && IsPublicIpv4(addr))
                 {
@@ -1237,7 +667,6 @@ public sealed class SingBoxCoreManager : IDisposable
             }
         }
         catch { }
-
         return null;
     }
 
@@ -1253,144 +682,54 @@ public sealed class SingBoxCoreManager : IDisposable
         return true;
     }
 
-    private static int FindFreeLoopbackPort(int preferred)
-    {
-        for (var offset = 0; offset < 25; offset++)
-        {
-            var candidate = preferred + offset;
-            if (IsLoopbackPortFree(candidate)) return candidate;
-        }
-        try
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
-        }
-        catch
-        {
-            return preferred;
-        }
-    }
-
-    private static bool IsLoopbackPortFree(int port)
+    private static string DetectPhysicalDnsServerIp()
     {
         try
         {
-            using var listener = new TcpListener(IPAddress.Loopback, port);
-            listener.Start();
-            listener.Stop();
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private async Task<(bool Ok, string Error)> RunXrayConfigTestAsync(string xrayExe, string configPath)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
+            var candidates = new List<(int Score, string Ip)>();
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
             {
-                FileName = xrayExe,
-                Arguments = $"run -test -c \"{configPath}\"",
-                WorkingDirectory = _coreDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            psi.Environment["XRAY_LOCATION_ASSET"] = _coreDir;
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                var desc = (nic.Name + " " + nic.Description).ToLowerInvariant();
+                if (desc.Contains("wintun") || desc.Contains("glory") || desc.Contains("tap-") ||
+                    desc.Contains("virtualbox") || desc.Contains("vmware") || desc.Contains("hyper-v"))
+                    continue;
 
-            using var p = Process.Start(psi);
-            if (p == null) return (true, string.Empty);
-            var stdout = await p.StandardOutput.ReadToEndAsync();
-            var stderr = await p.StandardError.ReadToEndAsync();
-            await p.WaitForExitAsync();
-            if (p.ExitCode == 0) return (true, string.Empty);
-            var errText = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim() : stdout.Trim();
-            return (false, errText);
-        }
-        catch (Exception ex)
-        {
-            return (false, ex.Message);
-        }
-    }
+                var props = nic.GetIPProperties();
+                var hasGateway = props.GatewayAddresses.Any(g =>
+                    g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
 
-    private static async Task<(bool Ok, string Error)> RunSingBoxConfigCheckAsync(string singBoxExe, string configPath)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
+                foreach (var dns in props.DnsAddresses)
+                {
+                    if (dns.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (IPAddress.IsLoopback(dns) || dns.Equals(IPAddress.Any)) continue;
+                    var score = (hasGateway ? 10 : 0) + (nic.NetworkInterfaceType == NetworkInterfaceType.Ethernet ? 2 : 1);
+                    candidates.Add((score, dns.ToString()));
+                }
+            }
+
+            if (candidates.Count > 0)
             {
-                FileName = singBoxExe,
-                Arguments = $"check -c \"{configPath}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using var p = Process.Start(psi);
-            if (p == null) return (true, string.Empty);
-            var stderr = await p.StandardError.ReadToEndAsync();
-            await p.WaitForExitAsync();
-            return p.ExitCode == 0 ? (true, string.Empty) : (false, stderr.Trim());
+                return candidates.OrderByDescending(c => c.Score).First().Ip;
+            }
         }
-        catch (Exception ex)
-        {
-            return (false, ex.Message);
-        }
-    }
-
-    private async Task<bool> ProbeClashApiAsync()
-    {
-        try
-        {
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{_clashPort}/version");
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _clashSecret);
-            using var resp = await _clashHttp.SendAsync(req);
-            return resp.IsSuccessStatusCode;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static async Task<bool> ProbeTcpPortAsync(int port)
-    {
-        try
-        {
-            using var cts = new CancellationTokenSource(300);
-            using var tcp = new TcpClient();
-            await tcp.ConnectAsync(IPAddress.Loopback, port, cts.Token).ConfigureAwait(false);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
+        catch { }
+        return "223.5.5.5";
     }
 
     private void KillStaleCoreProcesses()
     {
-        KillStaleByPath("sing-box", Path.Combine(_coreDir, "sing-box.exe"));
-        KillStaleByPath("xray", Path.Combine(_coreDir, "xray.exe"));
-    }
-
-    private static void KillStaleByPath(string processName, string expectedPath)
-    {
         try
         {
-            foreach (var p in Process.GetProcessesByName(processName))
+            var myCoreDir = Path.GetFullPath(_coreDir);
+            foreach (var p in Process.GetProcessesByName("xray"))
             {
                 try
                 {
                     var path = p.MainModule?.FileName;
-                    if (string.Equals(path, expectedPath, StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrWhiteSpace(path) &&
+                        Path.GetFullPath(path).StartsWith(myCoreDir, StringComparison.OrdinalIgnoreCase))
                     {
                         p.Kill(entireProcessTree: true);
                         p.WaitForExit(1500);
@@ -1403,9 +742,32 @@ public sealed class SingBoxCoreManager : IDisposable
         catch { }
     }
 
+    private static int FindDistinctFreePort(int preferredStart, HashSet<int> reserved)
+    {
+        for (var port = preferredStart; port < preferredStart + 300; port++)
+        {
+            if (reserved.Contains(port)) continue;
+            try
+            {
+                using var l = new TcpListener(IPAddress.Loopback, port);
+                l.Start();
+                l.Stop();
+                reserved.Add(port);
+                return port;
+            }
+            catch { }
+        }
+        using var fallback = new TcpListener(IPAddress.Loopback, 0);
+        fallback.Start();
+        var dynamicPort = ((IPEndPoint)fallback.LocalEndpoint).Port;
+        fallback.Stop();
+        reserved.Add(dynamicPort);
+        return dynamicPort;
+    }
+
     public void Dispose()
     {
         StopSyncInternal();
-        _clashHttp.Dispose();
+        _dispatcher.Dispose();
     }
 }

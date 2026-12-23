@@ -17,7 +17,7 @@
     <FileVersion>2.0.0.0</FileVersion>
     <Company>Glory VPN</Company>
     <Product>Glory VPN</Product>
-    <Description>Glory VPN Windows Desktop Client with TUN Split Tunneling and Discord Voice Support</Description>
+    <Description>Glory VPN Windows Desktop Client powered by Xray-core v26 System Proxy with Smart App and Domain Split Tunneling</Description>
     <PublishSingleFile>false</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

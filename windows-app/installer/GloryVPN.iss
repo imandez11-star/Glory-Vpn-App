@@ -3,7 +3,7 @@
 ; Features:
 ; - Custom dark-indigo Glory VPN sidebar & header wizard artwork
 ; - Persistent AppId for seamless in-place upgrades without uninstalling
-; - Auto-terminates running GloryVPN.exe & sing-box.exe before upgrade/uninstall
+; - Auto-terminates running GloryVPN.exe & xray.exe before upgrade/uninstall
 ; - Bilingual English & Persian welcome messages, Desktop shortcut & Startup option
 ; =============================================================================
 
@@ -51,7 +51,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 WelcomeLabel1=Welcome to Glory VPN Setup
-WelcomeLabel2=Install Glory VPN {#AppVersion} for Windows (x64) with full Wintun TUN Split Tunneling, Discord Voice & Go Live optimization, and Iranian sites Auto-Bypass.%n%nUpgrading over an existing installation preserves your subscription and settings automatically.
+WelcomeLabel2=Install Glory VPN {#AppVersion} for Windows (x64) powered by Xray-core v26 System Proxy with Smart Per-App & Per-Domain Split Tunneling, Zero-UAC startup, and Iranian sites Auto-Bypass.%n%nUpgrading over an existing installation preserves your subscription and settings automatically.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -76,7 +76,7 @@ procedure StopRunningGloryProcesses();
 var
   ResultCode: Integer;
 begin
-  Exec('taskkill.exe', '/F /IM sing-box.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM xray.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM GloryVPN.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 

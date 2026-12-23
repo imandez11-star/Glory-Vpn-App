@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -6,8 +7,8 @@ namespace GloryVpn.Windows.Services;
 
 /// <summary>
 /// Manages Windows System Proxy (WinINet / Internet Settings Registry) safely with
-/// immediate WinINet refresh and crash-recovery cleanup so users are NEVER left with
-/// a broken loopback proxy after disconnect, exit, or power loss.
+/// immediate WinINet refresh, dynamic custom bypass domain mirroring, and crash-recovery
+/// cleanup so users are NEVER left with a broken loopback proxy after disconnect or crash.
 /// </summary>
 public sealed class WindowsSystemProxyManager
 {
@@ -47,10 +48,6 @@ public sealed class WindowsSystemProxyManager
         }
     }
 
-    /// <summary>
-    /// Cleans up a leftover GloryVPN System Proxy entry if the previous process crashed or lost power.
-    /// Never disturbs unrelated user-configured proxies.
-    /// </summary>
     public void CleanupStaleProxyOnStartup()
     {
         lock (_sync)
@@ -77,13 +74,14 @@ public sealed class WindowsSystemProxyManager
         }
     }
 
-    public bool Enable(int mixedPort, out string? error)
+    public bool Enable(int proxyPort, out string? error, IEnumerable<string>? extraBypassDomains = null)
     {
         lock (_sync)
         {
             try
             {
-                var proxyServer = $"127.0.0.1:{mixedPort}";
+                var proxyServer = $"127.0.0.1:{proxyPort}";
+                var overrideStr = BuildProxyOverrideString(extraBypassDomains);
                 using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
                 if (key == null)
                 {
@@ -93,7 +91,7 @@ public sealed class WindowsSystemProxyManager
 
                 key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
                 key.SetValue("ProxyServer", proxyServer, RegistryValueKind.String);
-                key.SetValue("ProxyOverride", DefaultProxyOverride, RegistryValueKind.String);
+                key.SetValue("ProxyOverride", overrideStr, RegistryValueKind.String);
                 RefreshWinInet();
 
                 _enabledByUs = true;
@@ -108,6 +106,22 @@ public sealed class WindowsSystemProxyManager
                 error = ex.Message;
                 return false;
             }
+        }
+    }
+
+    public void UpdateBypassDomains(IEnumerable<string>? extraBypassDomains)
+    {
+        lock (_sync)
+        {
+            if (!_enabledByUs) return;
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(InternetSettingsKey, writable: true);
+                if (key == null) return;
+                key.SetValue("ProxyOverride", BuildProxyOverrideString(extraBypassDomains), RegistryValueKind.String);
+                RefreshWinInet();
+            }
+            catch { }
         }
     }
 
@@ -151,6 +165,53 @@ public sealed class WindowsSystemProxyManager
                 catch { }
             }
         }
+    }
+
+    private static string BuildProxyOverrideString(IEnumerable<string>? extraBypassDomains)
+    {
+        var entries = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (extraBypassDomains != null)
+        {
+            foreach (var raw in extraBypassDomains)
+            {
+                var clean = CleanBypassHost(raw);
+                if (string.IsNullOrEmpty(clean)) continue;
+                // Skip CIDR ranges for WinINet ProxyOverride (Xray handles CIDRs natively!)
+                if (clean.Contains('/')) continue;
+                if (IPAddress.TryParse(clean, out _))
+                {
+                    if (seen.Add(clean)) entries.Add(clean);
+                }
+                else
+                {
+                    var bare = clean.TrimStart('*', '.');
+                    if (string.IsNullOrEmpty(bare)) continue;
+                    if (seen.Add(bare)) entries.Add(bare);
+                    var wild = "*." + bare;
+                    if (seen.Add(wild)) entries.Add(wild);
+                }
+            }
+        }
+
+        if (entries.Count == 0) return DefaultProxyOverride;
+        return string.Join(";", entries) + ";" + DefaultProxyOverride;
+    }
+
+    private static string CleanBypassHost(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var s = raw.Trim().ToLowerInvariant();
+        if (s.StartsWith("http://")) s = s["http://".Length..];
+        else if (s.StartsWith("https://")) s = s["https://".Length..];
+        if (s.StartsWith("domain:")) s = s["domain:".Length..];
+        else if (s.StartsWith("full:")) s = s["full:".Length..];
+        var slash = s.IndexOf('/');
+        if (slash > 0 && !IPAddress.TryParse(s[..slash], out _)) s = s[..slash];
+        var colon = s.IndexOf(':');
+        if (colon > 0) s = s[..colon];
+        return s.Trim();
     }
 
     private static void RefreshWinInet()

@@ -93,39 +93,53 @@ public partial class App : System.Windows.Application
         var res = Current.Resources;
         if (isDark)
         {
-            SetBrush(res, "BgBrush", "#090D1A");
-            SetBrush(res, "SurfaceBrush", "#0F172A");
-            SetBrush(res, "CardBrush", "#141E36");
-            SetBrush(res, "ElevatedBrush", "#1E2944");
-            SetBrush(res, "BorderBrushTheme", "#263554");
+            SetBrush(res, "BgBrush", "#060A14");
+            SetBrush(res, "SidebarBrush", "#0A1020");
+            SetBrush(res, "SurfaceBrush", "#0D1528");
+            SetBrush(res, "CardBrush", "#111B33");
+            SetBrush(res, "ElevatedBrush", "#172542");
+            SetBrush(res, "BorderBrushTheme", "#22345A");
             SetBrush(res, "TextPrimaryBrush", "#F8FAFC");
             SetBrush(res, "TextSecondaryBrush", "#CBD5E1");
-            SetBrush(res, "TextMutedBrush", "#94A3B8");
+            SetBrush(res, "TextMutedBrush", "#8BA0C0");
+            SetBrush(res, "CyanBrush", "#22D3EE");
+            SetBrush(res, "CyanSoftBrush", "#2422D3EE");
             SetBrush(res, "AccentBrush", "#6366F1");
             SetBrush(res, "AccentHoverBrush", "#818CF8");
             SetBrush(res, "AccentSoftBrush", "#266366F1");
             SetBrush(res, "EmeraldBrush", "#10B981");
-            SetBrush(res, "EmeraldSoftBrush", "#2410B981");
-            SetBrush(res, "DangerBrush", "#EF4444");
-            SetBrush(res, "DangerSoftBrush", "#24EF4444");
+            SetBrush(res, "EmeraldSoftBrush", "#2210B981");
+            SetBrush(res, "WarningBrush", "#F59E0B");
+            SetBrush(res, "WarningSoftBrush", "#22F59E0B");
+            SetBrush(res, "DangerBrush", "#F43F5E");
+            SetBrush(res, "DangerSoftBrush", "#22F43F5E");
+            SetBrush(res, "ScrollThumbBrush", "#334E7B");
+            SetBrush(res, "ScrollThumbHoverBrush", "#22D3EE");
         }
         else
         {
             SetBrush(res, "BgBrush", "#F1F5F9");
-            SetBrush(res, "SurfaceBrush", "#FFFFFF");
+            SetBrush(res, "SidebarBrush", "#FFFFFF");
+            SetBrush(res, "SurfaceBrush", "#F8FAFC");
             SetBrush(res, "CardBrush", "#FFFFFF");
             SetBrush(res, "ElevatedBrush", "#E2E8F0");
             SetBrush(res, "BorderBrushTheme", "#CBD5E1");
             SetBrush(res, "TextPrimaryBrush", "#0F172A");
             SetBrush(res, "TextSecondaryBrush", "#334155");
             SetBrush(res, "TextMutedBrush", "#64748B");
+            SetBrush(res, "CyanBrush", "#0891B2");
+            SetBrush(res, "CyanSoftBrush", "#1A0891B2");
             SetBrush(res, "AccentBrush", "#4F46E5");
             SetBrush(res, "AccentHoverBrush", "#6366F1");
             SetBrush(res, "AccentSoftBrush", "#1A4F46E5");
             SetBrush(res, "EmeraldBrush", "#059669");
             SetBrush(res, "EmeraldSoftBrush", "#1A059669");
-            SetBrush(res, "DangerBrush", "#DC2626");
-            SetBrush(res, "DangerSoftBrush", "#1ADC2626");
+            SetBrush(res, "WarningBrush", "#D97706");
+            SetBrush(res, "WarningSoftBrush", "#1AD97706");
+            SetBrush(res, "DangerBrush", "#E11D48");
+            SetBrush(res, "DangerSoftBrush", "#1AE11D48");
+            SetBrush(res, "ScrollThumbBrush", "#94A3B8");
+            SetBrush(res, "ScrollThumbHoverBrush", "#0891B2");
         }
     }
 

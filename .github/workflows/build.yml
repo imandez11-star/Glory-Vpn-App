@@ -305,7 +305,7 @@ jobs:
             -p:FileVersion="$ver.0" `
             -o windows-app/publish-win-x64
 
-      - name: Bundle Xray-core, sing-box 1.11 TUN Core, wintun.dll & Iran Geo/Rule-Sets
+      - name: Bundle Xray-core v26 & Iran Geo Assets
         shell: pwsh
         run: |
           $coreDir = "windows-app/publish-win-x64/core"
@@ -347,31 +347,9 @@ jobs:
             if ($geoSite) { Copy-Item $geoSite.FullName -Destination "$coreDir/geosite.dat" -Force }
           }
 
-          # 3. Official SagerNet/sing-box v1.11.15 Windows amd64 (Wintun TUN + Split Tunneling + Hysteria2/TUIC)
-          $sbVer = "1.11.15"
-          $sbUrl = "https://github.com/SagerNet/sing-box/releases/download/v$sbVer/sing-box-$sbVer-windows-amd64.zip"
-          Invoke-WebRequest -Uri $sbUrl -OutFile "sing-box.zip"
-          Expand-Archive -Path "sing-box.zip" -DestinationPath "sb_tmp" -Force
-          $sbExe = Get-ChildItem -Path "sb_tmp" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
-          if (-not $sbExe) { throw "sing-box.exe not found in archive!" }
-          Copy-Item $sbExe.FullName -Destination "$coreDir/sing-box.exe" -Force
-
-          # 4. Official Wintun driver (amd64 wintun.dll)
-          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun.zip"
-          Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_tmp" -Force
-          Copy-Item "wintun_tmp/wintun/bin/amd64/wintun.dll" -Destination "$coreDir/wintun.dll" -Force
-
-          # 5. Iran-optimized sing-box binary rule-sets (.srs)
-          try {
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ir.srs" -OutFile "$coreDir/geosite-ir.srs"
-            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ir.srs" -OutFile "$coreDir/geoip-ir.srs"
-          } catch {
-            Write-Warning "Optional .srs rule-sets download failed; built-in Iran domain fallback remains active."
-          }
-
           Get-ChildItem $coreDir
 
-      - name: Verify Xray-core v26 & sing-box Configs (All Protocols)
+      - name: Verify Xray-core v26 Dual-Inbound & Split-Routing Configs (All Protocols)
         shell: pwsh
         run: |
           $exe = (Resolve-Path "windows-app/publish-win-x64/GloryVPN.exe").Path
@@ -454,15 +432,15 @@ jobs:
             - **armeabi-v7a** — Older 32-bit Android devices
             - **universal** — All CPU architectures
 
-            ### 💻 Windows x64 Packages (TUN + Discord Voice & Go Live Ready)
+            ### 💻 Windows x64 Packages (Pure Xray-core v26 System Proxy • Zero-UAC)
             - **GloryVPN-*-Windows-x64-Setup.exe** — Custom Branded Windows Installer (auto-upgrades cleanly)
             - **GloryVPN-*-Windows-x64-Portable.zip** — Zero-install Portable Edition (`portable.flag` enabled)
 
             ### Highlights
-            - **Pro Windows Split Tunneling (Wintun TUN + Full-Cone UDP)**: Discord Voice & Go Live streaming work seamlessly even when routing only Discord through VPN
+            - **Smart Dual-Layer Windows Split Tunneling (Zero TUN / Zero Admin)**: Accurate per-application PID routing (live hot-reload + Live Routing Monitor) plus per-domain/IP custom Direct & Proxy rules
+            - **Neo-Glass Obsidian UI**: Fixed sidebar navigation rail, 2-column dashboard with live speed sparkline, server search, and crisp Dark/Light + FA/EN support
             - **Cloudflare Free KV-Friendly Usage Accounting**: Accurate local 1-second quota cutoff with smart batched sync (~95% fewer KV writes)
-            - **Auto-Bypass Iranian Sites & IPs** cleanly placed inside the Navigation Drawer
-            - **Exact Persian (Shamsi) Expiry Date**, subscriber display name, Pin favorite servers, Auto-Ping ascending sort, Dark/Light themes, and Persian/English RTL/LTR
+            - **Exact Persian (Shamsi) Expiry Date**, subscriber display name, Pin favorite servers, Auto-Ping ascending sort, and Auto-Bypass Iranian sites & IPs
           files: |
             all_release_files/*.apk
             all_release_files/*.exe

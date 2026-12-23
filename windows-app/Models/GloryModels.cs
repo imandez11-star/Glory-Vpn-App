@@ -238,10 +238,10 @@ public class ServerNode : INotifyPropertyChanged
         get
         {
             if (!PingMs.HasValue) return "#94A3B8";
-            if (PingMs.Value < 0) return "#EF4444";
+            if (PingMs.Value < 0) return "#F43F5E";
             if (PingMs.Value < 180) return "#10B981";
             if (PingMs.Value < 400) return "#F59E0B";
-            return "#EF4444";
+            return "#F43F5E";
         }
     }
 
@@ -275,6 +275,29 @@ public class AppSplitItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
+public class DomainRuleItem
+{
+    public string Pattern { get; set; } = string.Empty;
+    public bool RouteViaProxy { get; set; }
+    public string ActionBadge { get; set; } = "DIRECT";
+    public string BadgeColorHex => RouteViaProxy ? "#22D3EE" : "#10B981";
+    public string BadgeBgHex => RouteViaProxy ? "#2222D3EE" : "#2210B981";
+    public string RuleKindLabel { get; set; } = "Domain";
+}
+
+public class SplitActivityEntry
+{
+    public string ProcessName { get; set; } = string.Empty;
+    public bool IsDirect { get; set; }
+    public int HitCount { get; set; }
+    public string LastSeen { get; set; } = string.Empty;
+
+    public string ActionBadge => IsDirect ? "DIRECT" : "VPN";
+    public string BadgeColorHex => IsDirect ? "#10B981" : "#22D3EE";
+    public string BadgeBgHex => IsDirect ? "#2410B981" : "#2422D3EE";
+    public string SummaryLine => $"{ProcessName}  •  ×{HitCount}  •  {LastSeen}";
+}
+
 public class LogEntry
 {
     public string Timestamp { get; set; } = string.Empty;
@@ -286,8 +309,8 @@ public class LogEntry
     {
         LogLevel.Success => "#10B981",
         LogLevel.Warn => "#F59E0B",
-        LogLevel.Error => "#EF4444",
-        _ => "#6366F1"
+        LogLevel.Error => "#F43F5E",
+        _ => "#22D3EE"
     };
 
     public string FormattedLine => $"[{Timestamp}] [{Tag}] {Message}";
@@ -299,11 +322,13 @@ public class PersistedState
     public bool IsDark { get; set; } = true;
     public bool AutoBestServer { get; set; } = true;
     public bool BypassIran { get; set; } = true;
-    public WindowsProxyMode ProxyMode { get; set; } = WindowsProxyMode.Tun;
+    public WindowsProxyMode ProxyMode { get; set; } = WindowsProxyMode.SystemProxy;
     public bool LaunchOnStartup { get; set; } = false;
     public SplitTunnelMode SplitMode { get; set; } = SplitTunnelMode.Off;
-    public bool DiscordVoiceBoost { get; set; } = true;
+    public bool DiscordVoiceBoost { get; set; } = false;
     public List<string> SplitProcesses { get; set; } = new();
+    public List<string> DirectDomains { get; set; } = new();
+    public List<string> ProxyDomains { get; set; } = new();
     public List<string> PinnedServerKeys { get; set; } = new();
     public List<string> SeenAnnouncementIds { get; set; } = new();
     public string? SelectedServerId { get; set; }

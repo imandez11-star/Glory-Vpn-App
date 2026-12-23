@@ -4,8 +4,8 @@
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
-        <!-- Administrator privilege is required for Windows Wintun TUN adapter & per-process Split Tunneling -->
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <!-- Standard user privilege (Zero-UAC): System Proxy + Smart PID Split Tunneling require no Administrator rights -->
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>
