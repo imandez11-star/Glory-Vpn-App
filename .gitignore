@@ -27,4 +27,6 @@ windows-app/obj/
 windows-app/dist/
 windows-app/out/
 windows-app/runtime/
-
+windows-app/publish-win-x64/
+.aistudio/
+.build-outputs/

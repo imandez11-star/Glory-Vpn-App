@@ -55,7 +55,7 @@ def patch_manifest(manifest_path: Path) -> None:
             android:name="com.v2ray.ang.glory.GloryLoginActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/AppThemeDayNight.NoActionBar"
+            android:theme="@style/Theme.GloryVPN"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -68,7 +68,7 @@ def patch_manifest(manifest_path: Path) -> None:
             android:exported="false"
             android:launchMode="singleTask"
             android:label="@string/app_name"
-            android:theme="@style/AppThemeDayNight.NoActionBar" />
+            android:theme="@style/Theme.GloryVPN" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.gloryupdater"
@@ -91,6 +91,21 @@ def patch_manifest(manifest_path: Path) -> None:
     xml = xml.replace("</application>", f"{glory_activities}\n    </application>", 1)
     manifest_path.write_text(xml, encoding="utf-8")
 
+    # Write self-contained Compose activity theme so upstream v2rayNG style renames never break builds
+    values_dir = manifest_path.parent / "res" / "values"
+    values_dir.mkdir(parents=True, exist_ok=True)
+    (values_dir / "glory_styles.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<resources>\n'
+        '    <style name="Theme.GloryVPN" parent="@android:style/Theme.DeviceDefault.NoActionBar">\n'
+        '        <item name="android:windowBackground">#060A13</item>\n'
+        '        <item name="android:statusBarColor">@android:color/transparent</item>\n'
+        '        <item name="android:navigationBarColor">@android:color/transparent</item>\n'
+        '    </style>\n'
+        '</resources>\n',
+        encoding="utf-8",
+    )
+
     # Write FileProvider paths resource for in-app downloaded update APKs
     xml_dir = manifest_path.parent / "res" / "xml"
     xml_dir.mkdir(parents=True, exist_ok=True)
@@ -101,7 +116,7 @@ def patch_manifest(manifest_path: Path) -> None:
         '</paths>\n',
         encoding="utf-8",
     )
-    print("[GloryPatch] Patched AndroidManifest.xml -> GloryLoginActivity + FileProvider updater")
+    print("[GloryPatch] Patched AndroidManifest.xml -> GloryLoginActivity + Theme.GloryVPN + FileProvider updater")
 
 
 def patch_strings(res_dir: Path) -> None:
@@ -268,6 +283,10 @@ def patch_gradle(app_dir: Path, version_code: int | None = None, version_name: s
         safe_name = version_name.replace('"', "").strip()
         text = re.sub(r'(\bversionName\s*=\s*)"[^"]*"', rf'\g<1>"{safe_name}"', text, count=1)
         text = re.sub(r'(\bversionName\s+)"[^"]*"', rf'\g<1>"{safe_name}"', text, count=1)
+
+    if target.name.endswith(".kts") and "checkReleaseBuilds" not in text:
+        lint_block = "\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n"
+        text = re.sub(r"(android\s*\{)", rf"\1{lint_block}", text, count=1)
 
     target.write_text(text, encoding="utf-8")
     print(

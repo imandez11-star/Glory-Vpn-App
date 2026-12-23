@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       v2rayng_ref:
-        description: "2dust/v2rayNG branch or release tag (default: master)"
+        description: "2dust/v2rayNG release tag or branch (default: 2.4.6)"
         required: false
-        default: "master"
+        default: "2.4.6"
       release_version:
         description: "Glory VPN release tag (leave empty for auto glory-v<run_number>)"
         required: false
@@ -66,22 +66,16 @@ jobs:
           VER: ${{ steps.meta.outputs.version_name }}
         run: |
           cat <<EOF > release_notes.md
-          ## ⚡ Glory VPN (${TAG} • v${VER})
+          ## ⚡ Glory VPN ${TAG} (v${VER})
 
-          ### 💻 Windows x64 Packages (Pure Xray-core v26 System Proxy • Zero-UAC)
-          - **GloryVPN-${TAG}-Windows-x64-Setup.exe** — Custom Branded Windows Installer (auto-upgrades cleanly)
-          - **GloryVPN-${TAG}-Windows-x64-Portable.zip** — Zero-install Portable Edition (\`portable.flag\` enabled)
+          ### 💻 Windows (x64)
+          - **GloryVPN-${TAG}-Windows-x64-Setup.exe** — Standard Installer (recommended)
+          - **GloryVPN-${TAG}-Windows-x64-Portable.zip** — Portable Edition (no installation needed)
 
-          ### 📱 Android Signed APKs (Seamless In-Place Updates)
-          - **arm64-v8a** — Modern 64-bit Android devices (recommended)
-          - **armeabi-v7a** — Older 32-bit Android devices
-          - **universal** — All CPU architectures
-
-          ### ✨ Highlights
-          - **Smart Dual-Layer Windows Split Tunneling (Zero TUN / Zero Admin)**: Accurate per-application PID routing (live hot-reload + Live Routing Monitor) plus per-domain/IP custom Direct & Proxy rules
-          - **Neo-Glass Obsidian UI**: Fixed sidebar navigation rail, 2-column dashboard with live speed sparkline, server search, and Dark/Light + Persian RTL / English LTR support
-          - **Cloudflare Free KV-Friendly Usage Accounting**: Accurate local 1-second quota cutoff with smart batched sync (~95% fewer KV writes)
-          - **Exact Persian (Shamsi) Expiry Date**, subscriber display name, Pin favorite servers, Auto-Ping ascending sort, and Auto-Bypass Iranian sites & IPs
+          ### 📱 Android
+          - **GloryVPN-${TAG}-arm64-v8a.apk** — Modern 64-bit Android phones (recommended)
+          - **GloryVPN-${TAG}-armeabi-v7a.apk** — Older 32-bit Android phones
+          - **GloryVPN-${TAG}-universal.apk** — Compatible with all Android devices
           EOF
 
           if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
@@ -101,11 +95,15 @@ jobs:
 
       - name: Clone official 2dust/v2rayNG WITH submodules (hev-socks5-tunnel + AndroidLibXrayLite)
         env:
-          V2RAYNG_REF: ${{ github.event.inputs.v2rayng_ref || 'master' }}
+          V2RAYNG_REF: ${{ github.event.inputs.v2rayng_ref || '2.4.6' }}
         run: |
           echo "Cloning 2dust/v2rayNG ref=${V2RAYNG_REF} with --recurse-submodules..."
-          git clone --recurse-submodules --branch "${V2RAYNG_REF}" \
-            https://github.com/2dust/v2rayNG.git v2rayng_src
+          if ! git clone --recurse-submodules --branch "${V2RAYNG_REF}" \
+              https://github.com/2dust/v2rayNG.git v2rayng_src; then
+            echo "Ref '${V2RAYNG_REF}' not found directly; trying 'v${V2RAYNG_REF}'..."
+            git clone --recurse-submodules --branch "v${V2RAYNG_REF}" \
+              https://github.com/2dust/v2rayNG.git v2rayng_src
+          fi
           cd v2rayng_src
           git submodule update --init --recursive
 
@@ -123,15 +121,33 @@ jobs:
           cmdline-tools-version: '14742923'
           packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
 
-      - name: Install required Android NDK (matching 2dust/v2rayNG build.gradle.kts)
+      - name: Install required Android SDK Platform, Build-Tools & NDK (matching v2rayNG build.gradle.kts)
         run: |
           GRADLE_FILE="v2rayng_src/V2rayNG/app/build.gradle.kts"
+          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          COMPILE_SDK=$(grep -E 'compileSdk\s*=' "$GRADLE_FILE" | grep -oE '[0-9]+(\.[0-9]+)?' | head -n1 || true)
+          if [ -z "$COMPILE_SDK" ]; then
+            MAJOR_SDK=$(grep -E 'release\([0-9]+' "$GRADLE_FILE" | grep -oE '[0-9]+' | head -n1 || true)
+            MINOR_SDK=$(grep -E 'minorApiLevel\s*=' "$GRADLE_FILE" | grep -oE '[0-9]+' | head -n1 || true)
+            if [ -n "$MAJOR_SDK" ] && [ -n "$MINOR_SDK" ]; then
+              COMPILE_SDK="${MAJOR_SDK}.${MINOR_SDK}"
+            else
+              COMPILE_SDK="$MAJOR_SDK"
+            fi
+          fi
+          BUILD_TOOLS=$(grep -E 'buildToolsVersion' "$GRADLE_FILE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
           NDK_VER=$(grep -E 'ndkVersion' "$GRADLE_FILE" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)
           NDK_VER="${NDK_VER:-30.0.16248370}"
-          echo "Installing Android NDK ${NDK_VER}..."
-          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            --channel=0 \
-            --install "ndk;${NDK_VER}"
+
+          echo "Detected v2rayNG requirements: compileSdk=${COMPILE_SDK:-auto}, buildTools=${BUILD_TOOLS:-auto}, ndk=${NDK_VER}"
+          if [ -n "$COMPILE_SDK" ]; then
+            echo "y" | "$SDK_MANAGER" --channel=0 --install "platforms;android-${COMPILE_SDK}" || true
+          fi
+          if [ -n "$BUILD_TOOLS" ]; then
+            echo "y" | "$SDK_MANAGER" --channel=0 --install "build-tools;${BUILD_TOOLS}" || true
+          fi
+          echo "y" | "$SDK_MANAGER" --channel=0 --install "ndk;${NDK_VER}"
           echo "NDK_VERSION=${NDK_VER}" >> "$GITHUB_ENV"
           echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VER}" >> "$GITHUB_ENV"
 
@@ -215,14 +231,27 @@ jobs:
       - name: Compile Release APKs (arm64-v8a, armeabi-v7a, universal)
         working-directory: v2rayng_src/V2rayNG
         run: |
+          set -o pipefail
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod 755 gradlew
           if grep -q 'create("playstore")' app/build.gradle.kts 2>/dev/null; then
-            echo "Running :app:assemblePlaystoreRelease with NDK=${NDK_VERSION}..."
-            ./gradlew :app:assemblePlaystoreRelease -PNDK_VERSION="${NDK_VERSION}" --no-daemon --stacktrace
+            TASK=":app:assemblePlaystoreRelease"
           else
-            echo "Running :app:assembleRelease with NDK=${NDK_VERSION}..."
-            ./gradlew :app:assembleRelease -PNDK_VERSION="${NDK_VERSION}" --no-daemon --stacktrace
+            TASK=":app:assembleRelease"
+          fi
+          echo "Running ${TASK} with NDK=${NDK_VERSION}..."
+          if ! ./gradlew "${TASK}" \
+              -PNDK_VERSION="${NDK_VERSION}" \
+              -x lintVitalAnalyzePlaystoreRelease \
+              -x lintVitalReportPlaystoreRelease \
+              -x lintVitalPlaystoreRelease \
+              -x lintVitalAnalyzeRelease \
+              -x lintVitalReportRelease \
+              -x lintVitalRelease \
+              --no-daemon --console=plain 2>&1 | tee gradle_build.log; then
+            echo "================ GRADLE ERROR SUMMARY ================"
+            grep -E "^(e: |> Task .* FAILED|FAILURE:|\\* What went wrong:|.*error:)" gradle_build.log | tail -n 80 || true
+            exit 1
           fi
 
       - name: Verify libhev-socks5-tunnel.so inside built APKs

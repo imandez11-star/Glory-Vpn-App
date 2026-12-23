@@ -55,7 +55,7 @@
   <rect x="0" y="0" width="1280" height="360" rx="28" fill="url(#indigoGlow)"/>
   <rect x="1.5" y="1.5" width="1277" height="357" rx="27" fill="none" stroke="url(#borderGlow)" stroke-width="1.5"/>
 
-  <!-- Subtle Decorative Speed Curves on Right -->
+  <!-- Subtle Decorative Speed Curves -->
   <g opacity="0.22" fill="none" stroke-linecap="round">
     <path d="M 780 315 C 880 285, 930 220, 1020 235 C 1100 248, 1145 150, 1250 118" stroke="#22D3EE" stroke-width="3"/>
     <path d="M 820 330 C 920 300, 975 255, 1060 265 C 1135 275, 1185 205, 1265 182" stroke="#6366F1" stroke-width="2.5"/>
@@ -66,7 +66,6 @@
     <rect x="0" y="0" width="184" height="184" rx="40" fill="url(#glassCard)" stroke="url(#borderGlow)" stroke-width="1.5"/>
     <circle cx="92" cy="92" r="64" fill="#22D3EE" fill-opacity="0.10"/>
     <circle cx="92" cy="92" r="56" fill="none" stroke="url(#brandGrad)" stroke-width="2.5" stroke-opacity="0.8"/>
-    <!-- Shield + Lightning Vector Mark -->
     <path d="M92 38 L134 55 V92 C134 121 115 142 92 152 C69 142 50 121 50 92 V55 Z"
           fill="url(#brandGrad)" fill-opacity="0.18" stroke="url(#brandGrad)" stroke-width="3.2" stroke-linejoin="round" filter="url(#softGlow)"/>
     <path d="M97 62 L75 96 H92 L87 126 L110 90 H93 Z"
@@ -75,30 +74,30 @@
 
   <!-- Title & Subtitle -->
   <g transform="translate(310, 104)">
-    <rect x="0" y="0" width="212" height="30" rx="15" fill="#22D3EE" fill-opacity="0.14" stroke="#22D3EE" stroke-opacity="0.55" stroke-width="1"/>
+    <rect x="0" y="0" width="222" height="30" rx="15" fill="#22D3EE" fill-opacity="0.14" stroke="#22D3EE" stroke-opacity="0.55" stroke-width="1"/>
     <circle cx="18" cy="15" r="4.5" fill="#10B981"/>
-    <text x="32" y="19.5" fill="#22D3EE" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.8">XRAY-CORE v26 ENGINE</text>
+    <text x="32" y="19.5" fill="#22D3EE" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.8">WINDOWS &amp; ANDROID</text>
 
     <text x="0" y="92" fill="#F8FAFC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="62" font-weight="800" letter-spacing="-1">GLORY</text>
     <text x="234" y="92" fill="url(#brandGrad)" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="62" font-weight="800" letter-spacing="-1">VPN</text>
 
     <text x="2" y="132" fill="#CBD5E1" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="19.5" font-weight="500">
-      Modern Neo-Glass Xray Client for Windows &amp; Android • Dual-Layer Split Tunneling
+      Fast, Private &amp; Smart Connection for Windows and Android
     </text>
 
-    <!-- Feature Pills -->
+    <!-- User-Focused Feature Pills -->
     <g transform="translate(0, 158)">
-      <rect x="0" y="0" width="194" height="34" rx="11" fill="#111B33" stroke="#22345A" stroke-width="1.2"/>
-      <text x="97" y="21.5" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Windows x64 • Zero-UAC</text>
+      <rect x="0" y="0" width="186" height="34" rx="11" fill="#111B33" stroke="#22345A" stroke-width="1.2"/>
+      <text x="93" y="21.5" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">One-Tap Connect</text>
 
-      <rect x="206" y="0" width="184" height="34" rx="11" fill="#111B33" stroke="#22345A" stroke-width="1.2"/>
-      <text x="298" y="21.5" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Android • Signed APKs</text>
+      <rect x="198" y="0" width="206" height="34" rx="11" fill="#111B33" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="1.2"/>
+      <text x="301" y="21.5" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Smart Split Tunneling</text>
 
-      <rect x="402" y="0" width="212" height="34" rx="11" fill="#111B33" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="1.2"/>
-      <text x="508" y="21.5" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Per-App + Domain Split</text>
+      <rect x="416" y="0" width="194" height="34" rx="11" fill="#111B33" stroke="#6366F1" stroke-opacity="0.55" stroke-width="1.2"/>
+      <text x="513" y="21.5" text-anchor="middle" fill="#A5B4FC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Bypass Iranian Sites</text>
 
-      <rect x="626" y="0" width="184" height="34" rx="11" fill="#111B33" stroke="#6366F1" stroke-opacity="0.55" stroke-width="1.2"/>
-      <text x="718" y="21.5" text-anchor="middle" fill="#A5B4FC" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Auto-Bypass Iran</text>
+      <rect x="622" y="0" width="190" height="34" rx="11" fill="#111B33" stroke="#22345A" stroke-width="1.2"/>
+      <text x="717" y="21.5" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="13" font-weight="600">Persian &amp; English UI</text>
     </g>
   </g>
 </svg>

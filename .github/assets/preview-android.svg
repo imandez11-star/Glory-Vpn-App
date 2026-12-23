@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" width="960" height="580" role="img" aria-label="Glory VPN Android App Preview">
+  <defs>
+    <linearGradient id="stageBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050914"/>
+      <stop offset="55%" stop-color="#0A1328"/>
+      <stop offset="100%" stop-color="#060B17"/>
+    </linearGradient>
+    <radialGradient id="stageCyan" cx="24%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="stageIndigo" cx="76%" cy="74%" r="50%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="androidAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="androidOrb" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <filter id="glowMob" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Stage Backdrop -->
+  <rect x="8" y="8" width="944" height="564" rx="24" fill="url(#stageBg)" stroke="#1E2E4E" stroke-width="1.5"/>
+  <rect x="8" y="8" width="944" height="564" rx="24" fill="url(#stageCyan)"/>
+  <rect x="8" y="8" width="944" height="564" rx="24" fill="url(#stageIndigo)"/>
+
+  <!-- ==================== PHONE 1: HOME DASHBOARD ==================== -->
+  <g transform="translate(150, 32)">
+    <!-- Device Shell -->
+    <rect x="0" y="0" width="290" height="516" rx="34" fill="#070D1B" stroke="#2B3F66" stroke-width="2.2"/>
+    <rect x="108" y="14" width="74" height="10" rx="5" fill="#111C33"/>
+
+    <!-- Top App Bar -->
+    <text x="24" y="54" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="800">Glory VPN</text>
+    <rect x="218" y="38" width="48" height="24" rx="8" fill="#111D35" stroke="#22345A"/>
+    <text x="242" y="54" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">FA</text>
+
+    <!-- Subscription Pill Card -->
+    <rect x="20" y="74" width="250" height="72" rx="16" fill="#0E182E" stroke="#1E2F50"/>
+    <text x="34" y="96" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Pro Plan • 28 Days Left</text>
+    <text x="34" y="114" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">31.4 GB / 100 GB Used</text>
+    <rect x="34" y="124" width="222" height="6" rx="3" fill="#182745"/>
+    <rect x="34" y="124" width="74" height="6" rx="3" fill="url(#androidAccent)"/>
+
+    <!-- Connect Orb -->
+    <circle cx="145" cy="238" r="68" fill="#10B981" fill-opacity="0.09"/>
+    <circle cx="145" cy="238" r="56" fill="none" stroke="url(#androidAccent)" stroke-width="2.2" stroke-opacity="0.6"/>
+    <circle cx="145" cy="238" r="46" fill="url(#androidOrb)" filter="url(#glowMob)"/>
+    <path d="M145 220 V236" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+    <path d="M133 227 A16 16 0 1 0 157 227" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+
+    <text x="145" y="324" text-anchor="middle" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="800">Connected</text>
+    <text x="145" y="343" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">00:48:12  •  Real Ping 64 ms</text>
+
+    <!-- Quick Bypass Iran Toggle Card -->
+    <rect x="20" y="362" width="250" height="54" rx="15" fill="#0E182E" stroke="#1E2F50"/>
+    <text x="36" y="386" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Bypass Iranian Sites</text>
+    <text x="36" y="403" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">Direct local banking &amp; apps</text>
+    <rect x="218" y="378" width="38" height="22" rx="11" fill="#10B981"/>
+    <circle cx="245" cy="389" r="8" fill="#FFFFFF"/>
+
+    <!-- Smart Best Server Card -->
+    <rect x="20" y="428" width="250" height="62" rx="15" fill="#122241" stroke="#22D3EE" stroke-opacity="0.6"/>
+    <text x="36" y="454" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700">⚡ Smart Best Server</text>
+    <text x="36" y="473" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">Germany | DE • Auto-Selected</text>
+    <rect x="206" y="447" width="50" height="22" rx="8" fill="#10B981" fill-opacity="0.2"/>
+    <text x="231" y="462" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">64 ms</text>
+  </g>
+
+  <!-- ==================== PHONE 2: SERVERS & SPLIT TUNNELING ==================== -->
+  <g transform="translate(520, 32)">
+    <!-- Device Shell -->
+    <rect x="0" y="0" width="290" height="516" rx="34" fill="#070D1B" stroke="#2B3F66" stroke-width="2.2"/>
+    <rect x="108" y="14" width="74" height="10" rx="5" fill="#111C33"/>
+
+    <!-- Header -->
+    <text x="24" y="54" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="15.5" font-weight="800">Servers &amp; Routing</text>
+    <rect x="196" y="38" width="70" height="24" rx="8" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-opacity="0.45"/>
+    <text x="231" y="54" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">⚡ Ping</text>
+
+    <!-- Server List Cards -->
+    <g transform="translate(20, 76)">
+      <rect x="0" y="0" width="250" height="56" rx="14" fill="#122241" stroke="#22D3EE" stroke-width="1.2"/>
+      <text x="14" y="25" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="13">★</text>
+      <text x="32" y="25" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Germany | DE #1</text>
+      <text x="32" y="42" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • XHTTP</text>
+      <text x="236" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">64 ms</text>
+    </g>
+
+    <g transform="translate(20, 142)">
+      <rect x="0" y="0" width="250" height="56" rx="14" fill="#0E182E" stroke="#1E2F50"/>
+      <text x="14" y="25" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="13">★</text>
+      <text x="32" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Finland | FI #2</text>
+      <text x="32" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • REALITY</text>
+      <text x="236" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">72 ms</text>
+    </g>
+
+    <g transform="translate(20, 208)">
+      <rect x="0" y="0" width="250" height="56" rx="14" fill="#0E182E" stroke="#1E2F50"/>
+      <text x="14" y="25" fill="#475569" font-family="Segoe UI, sans-serif" font-size="13">☆</text>
+      <text x="32" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Netherlands | NL</text>
+      <text x="32" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">TROJAN • TLS</text>
+      <text x="236" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">85 ms</text>
+    </g>
+
+    <!-- Split Tunneling Section -->
+    <text x="24" y="298" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">PER-APP SPLIT TUNNELING</text>
+
+    <rect x="20" y="310" width="250" height="180" rx="16" fill="#0E182E" stroke="#1E2F50"/>
+    <text x="36" y="338" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Bypass Selected Apps</text>
+    <rect x="218" y="324" width="38" height="20" rx="10" fill="#22D3EE"/>
+    <circle cx="246" cy="334" r="7.5" fill="#FFFFFF"/>
+
+    <line x1="36" y1="358" x2="254" y2="358" stroke="#1B2B48" stroke-width="1"/>
+    <text x="36" y="382" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12">Mobile Banking</text>
+    <rect x="204" y="368" width="50" height="20" rx="6" fill="#10B981" fill-opacity="0.18"/>
+    <text x="229" y="382" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">Direct</text>
+
+    <text x="36" y="418" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12">Snapp / Digikala</text>
+    <rect x="204" y="404" width="50" height="20" rx="6" fill="#10B981" fill-opacity="0.18"/>
+    <text x="229" y="418" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">Direct</text>
+
+    <text x="36" y="454" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12">Telegram &amp; Browsers</text>
+    <rect x="204" y="440" width="50" height="20" rx="6" fill="#6366F1" fill-opacity="0.24"/>
+    <text x="229" y="454" text-anchor="middle" fill="#A5B4FC" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">VPN</text>
+  </g>
+</svg>

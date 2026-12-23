@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -101,8 +102,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.dto.ConnectionTestResult
-import com.v2ray.ang.ui.mobile.LogcatActivity
-import com.v2ray.ang.ui.mobile.SettingsActivity
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.launch
 import java.io.File
@@ -498,10 +497,12 @@ class GloryDashboardActivity : ComponentActivity() {
                                 currentScreen = GloryDashScreen.SPLIT_TUNNELING
                             },
                             onOpenCoreSettings = {
-                                try {
-                                    startActivity(Intent(this, SettingsActivity::class.java))
-                                } catch (_: Throwable) {
-                                }
+                                launchV2rayActivity(
+                                    listOf(
+                                        "com.v2ray.ang.ui.mobile.SettingsActivity",
+                                        "com.v2ray.ang.ui.SettingsActivity"
+                                    )
+                                )
                             },
                             onOpenSettings = { currentScreen = GloryDashScreen.SETTINGS },
                             onOpenManageDevices = { openManageDevicesDialog() },
@@ -533,10 +534,12 @@ class GloryDashboardActivity : ComponentActivity() {
                             },
                             onClearLogs = { GloryDiagnosticsLog.clear() },
                             onOpenNativeLogcat = {
-                                try {
-                                    startActivity(Intent(this, LogcatActivity::class.java))
-                                } catch (_: Throwable) {
-                                }
+                                launchV2rayActivity(
+                                    listOf(
+                                        "com.v2ray.ang.ui.mobile.LogcatActivity",
+                                        "com.v2ray.ang.ui.LogcatActivity"
+                                    )
+                                )
                             }
                         )
                     }
@@ -583,10 +586,12 @@ class GloryDashboardActivity : ComponentActivity() {
                             },
                             onCheckUpdates = { checkServerMetaAsync(manual = true) },
                             onOpenCoreSettings = {
-                                try {
-                                    startActivity(Intent(this, SettingsActivity::class.java))
-                                } catch (_: Throwable) {
-                                }
+                                launchV2rayActivity(
+                                    listOf(
+                                        "com.v2ray.ang.ui.mobile.SettingsActivity",
+                                        "com.v2ray.ang.ui.SettingsActivity"
+                                    )
+                                )
                             },
                             onToggleTheme = { isDark = GlorySessionPrefs.toggleDarkMode(this) },
                             onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) }
@@ -892,6 +897,19 @@ class GloryDashboardActivity : ComponentActivity() {
             }
             enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun launchV2rayActivity(candidates: List<String>) {
+        for (cls in candidates) {
+            try {
+                val intent = Intent().setComponent(ComponentName(packageName, cls))
+                if (packageManager.resolveActivity(intent, 0) != null) {
+                    startActivity(intent)
+                    return
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
