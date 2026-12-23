@@ -242,15 +242,9 @@ jobs:
           echo "Running ${TASK} with NDK=${NDK_VERSION}..."
           if ! ./gradlew "${TASK}" \
               -PNDK_VERSION="${NDK_VERSION}" \
-              -x lintVitalAnalyzePlaystoreRelease \
-              -x lintVitalReportPlaystoreRelease \
-              -x lintVitalPlaystoreRelease \
-              -x lintVitalAnalyzeRelease \
-              -x lintVitalReportRelease \
-              -x lintVitalRelease \
               --no-daemon --console=plain 2>&1 | tee gradle_build.log; then
             echo "================ GRADLE ERROR SUMMARY ================"
-            grep -E "^(e: |> Task .* FAILED|FAILURE:|\\* What went wrong:|.*error:)" gradle_build.log | tail -n 80 || true
+            grep -n -A 5 -E "^(e: |> Task .* FAILED|FAILURE:|\\* What went wrong:|Caused by:)" gradle_build.log | tail -n 100 || true
             exit 1
           fi
 
