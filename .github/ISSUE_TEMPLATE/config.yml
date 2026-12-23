@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Latest Releases & Downloads
+    url: ../../releases/latest
+    about: Download the latest verified Windows Installer, Portable ZIP, and Signed Android APKs.

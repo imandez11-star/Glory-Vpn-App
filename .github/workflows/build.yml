@@ -17,10 +17,82 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
+  prepare-release:
+    name: Prepare GitHub Release & Clear Old CI Artifacts
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+
+    steps:
+      - name: Compute Unified Version & Release Tag
+        id: meta
+        run: |
+          VER="2.0.${GITHUB_RUN_NUMBER}"
+          TAG="${{ github.event.inputs.release_version }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              TAG="glory-v${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Prepared unified release ${TAG} (v${VER})"
+
+      - name: Auto-Purge Legacy Actions Artifacts (Frees 500MB Storage Quota)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IDS=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" --jq '.artifacts[].id' 2>/dev/null || true)
+          if [ -n "$IDS" ]; then
+            echo "Cleaning up legacy GitHub Actions artifacts to free storage quota..."
+            for id in $IDS; do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" >/dev/null 2>&1 || true
+            done
+            echo "Legacy artifact cleanup complete."
+          else
+            echo "No legacy Actions artifacts found."
+          fi
+
+      - name: Create or Update Unified GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.release_tag }}
+          VER: ${{ steps.meta.outputs.version_name }}
+        run: |
+          cat <<EOF > release_notes.md
+          ## ⚡ Glory VPN (${TAG} • v${VER})
+
+          ### 💻 Windows x64 Packages (Pure Xray-core v26 System Proxy • Zero-UAC)
+          - **GloryVPN-${TAG}-Windows-x64-Setup.exe** — Custom Branded Windows Installer (auto-upgrades cleanly)
+          - **GloryVPN-${TAG}-Windows-x64-Portable.zip** — Zero-install Portable Edition (\`portable.flag\` enabled)
+
+          ### 📱 Android Signed APKs (Seamless In-Place Updates)
+          - **arm64-v8a** — Modern 64-bit Android devices (recommended)
+          - **armeabi-v7a** — Older 32-bit Android devices
+          - **universal** — All CPU architectures
+
+          ### ✨ Highlights
+          - **Smart Dual-Layer Windows Split Tunneling (Zero TUN / Zero Admin)**: Accurate per-application PID routing (live hot-reload + Live Routing Monitor) plus per-domain/IP custom Direct & Proxy rules
+          - **Neo-Glass Obsidian UI**: Fixed sidebar navigation rail, 2-column dashboard with live speed sparkline, server search, and Dark/Light + Persian RTL / English LTR support
+          - **Cloudflare Free KV-Friendly Usage Accounting**: Accurate local 1-second quota cutoff with smart batched sync (~95% fewer KV writes)
+          - **Exact Persian (Shamsi) Expiry Date**, subscriber display name, Pin favorite servers, Auto-Ping ascending sort, and Auto-Bypass Iranian sites & IPs
+          EOF
+
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" -R "${GITHUB_REPOSITORY}" --title "Glory VPN ${TAG}" --notes-file release_notes.md
+          else
+            gh release create "${TAG}" -R "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "Glory VPN ${TAG}" --notes-file release_notes.md
+          fi
+
   build-glory-vpn:
     name: Build Signed Glory VPN APKs (arm64-v8a, armeabi-v7a, universal)
+    needs: prepare-release
     runs-on: ubuntu-latest
 
     steps:
@@ -252,19 +324,19 @@ jobs:
           ls -lh release_apks/
           rm -f "$KEYSTORE_PATH"
 
-      - name: Upload Android Release Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: glory-android-apks
-          path: release_apks/*
-          if-no-files-found: error
+      - name: Upload Signed Android APKs Directly to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          ls -lh release_apks/
+          gh release upload "${TARGET_TAG}" release_apks/* -R "${GITHUB_REPOSITORY}" --clobber
+          echo "Uploaded Android APKs directly to GitHub Release ${TARGET_TAG} (0 MB Actions Artifact quota used)."
 
   build-glory-vpn-windows:
     name: Build Glory VPN Windows x64 (Branded Installer + Portable ZIP)
+    needs: prepare-release
     runs-on: windows-latest
-    outputs:
-      release_tag: ${{ steps.meta.outputs.release_tag }}
-      version_name: ${{ steps.meta.outputs.version_name }}
 
     steps:
       - name: Checkout Glory VPN Repository
@@ -397,53 +469,16 @@ jobs:
           $hashes | Set-Content -Encoding ascii -Path "release_windows/SHA256SUMS-Windows.txt"
           Get-ChildItem release_windows
 
-      - name: Upload Windows Release Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: glory-windows-packages
-          path: release_windows/*
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish GitHub Release (Android APKs + Windows Installer & Portable)
-    needs: [ build-glory-vpn, build-glory-vpn-windows ]
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Download Android & Windows Build Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: all_release_files
-          merge-multiple: true
-
-      - name: Publish Unified GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.build-glory-vpn-windows.outputs.release_tag }}
-          name: "Glory VPN ${{ needs.build-glory-vpn-windows.outputs.release_tag }}"
-          draft: false
-          prerelease: false
-          generate_release_notes: false
-          body: |
-            ## ⚡ Glory VPN (${{ needs.build-glory-vpn-windows.outputs.release_tag }} • v${{ needs.build-glory-vpn-windows.outputs.version_name }})
-
-            ### 📱 Android Signed APKs (Seamless In-Place Updates)
-            - **arm64-v8a** — Modern 64-bit Android devices (recommended)
-            - **armeabi-v7a** — Older 32-bit Android devices
-            - **universal** — All CPU architectures
-
-            ### 💻 Windows x64 Packages (Pure Xray-core v26 System Proxy • Zero-UAC)
-            - **GloryVPN-*-Windows-x64-Setup.exe** — Custom Branded Windows Installer (auto-upgrades cleanly)
-            - **GloryVPN-*-Windows-x64-Portable.zip** — Zero-install Portable Edition (`portable.flag` enabled)
-
-            ### Highlights
-            - **Smart Dual-Layer Windows Split Tunneling (Zero TUN / Zero Admin)**: Accurate per-application PID routing (live hot-reload + Live Routing Monitor) plus per-domain/IP custom Direct & Proxy rules
-            - **Neo-Glass Obsidian UI**: Fixed sidebar navigation rail, 2-column dashboard with live speed sparkline, server search, and crisp Dark/Light + FA/EN support
-            - **Cloudflare Free KV-Friendly Usage Accounting**: Accurate local 1-second quota cutoff with smart batched sync (~95% fewer KV writes)
-            - **Exact Persian (Shamsi) Expiry Date**, subscriber display name, Pin favorite servers, Auto-Ping ascending sort, and Auto-Bypass Iranian sites & IPs
-          files: |
-            all_release_files/*.apk
-            all_release_files/*.exe
-            all_release_files/*.zip
-            all_release_files/SHA256SUMS*.txt
+      - name: Upload Windows Packages Directly to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ needs.prepare-release.outputs.release_tag }}"
+          $repo = "${{ github.repository }}"
+          $files = @(Get-ChildItem -Path "release_windows" -File | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw "No Windows release files found to upload!" }
+          gh release upload "$tag" @files -R "$repo" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Failed to upload Windows packages to GitHub Release $tag" }
+          Write-Host "Uploaded Windows installer & portable ZIP directly to GitHub Release $tag (0 MB Actions Artifact quota used)."
 

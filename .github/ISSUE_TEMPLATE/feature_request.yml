@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Glory VPN
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Target Component
+      options:
+        - Windows Client
+        - Android Client
+        - Both Windows & Android
+        - Cloudflare Panel / CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: Describe the feature you would like added and why it helps.
+    validations:
+      required: true
