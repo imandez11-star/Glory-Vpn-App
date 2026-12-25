@@ -1,15 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 580" width="960" height="580" role="img" aria-label="Glory VPN Windows App Preview">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" width="960" height="640" role="img" aria-label="Glory VPN Windows Compact Windscribe-Style Preview">
   <defs>
-    <linearGradient id="winBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#050914"/>
-      <stop offset="55%" stop-color="#0A1224"/>
-      <stop offset="100%" stop-color="#060B17"/>
+    <linearGradient id="stageBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#040812"/>
+      <stop offset="55%" stop-color="#091224"/>
+      <stop offset="100%" stop-color="#050A16"/>
     </linearGradient>
-    <radialGradient id="winCyan" cx="25%" cy="20%" r="50%">
+    <radialGradient id="stageCyan" cx="22%" cy="22%" r="48%">
       <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.22"/>
       <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="winIndigo" cx="80%" cy="80%" r="50%">
+    <radialGradient id="stageIndigo" cx="78%" cy="76%" r="50%">
       <stop offset="0%" stop-color="#6366F1" stop-opacity="0.24"/>
       <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
     </radialGradient>
@@ -19,12 +19,8 @@
     </linearGradient>
     <linearGradient id="orbGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#06B6D4"/>
-      <stop offset="55%" stop-color="#3B82F6"/>
-      <stop offset="100%" stop-color="#6366F1"/>
-    </linearGradient>
-    <linearGradient id="sparkArea" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.01"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
     </linearGradient>
     <filter id="orbGlow" x="-40%" y="-40%" width="180%" height="180%">
       <feGaussianBlur stdDeviation="16" result="blur"/>
@@ -33,172 +29,197 @@
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
+    <clipPath id="flagClip"><rect x="0" y="0" width="28" height="20" rx="5"/></clipPath>
   </defs>
 
-  <!-- App Window Frame -->
-  <rect x="8" y="8" width="944" height="564" rx="22" fill="url(#winBg)" stroke="#1E2E4E" stroke-width="1.5"/>
-  <rect x="8" y="8" width="944" height="564" rx="22" fill="url(#winCyan)"/>
-  <rect x="8" y="8" width="944" height="564" rx="22" fill="url(#winIndigo)"/>
+  <!-- Stage Backdrop -->
+  <rect x="8" y="8" width="944" height="624" rx="24" fill="url(#stageBg)" stroke="#1E2E4E" stroke-width="1.5"/>
+  <rect x="8" y="8" width="944" height="624" rx="24" fill="url(#stageCyan)"/>
+  <rect x="8" y="8" width="944" height="624" rx="24" fill="url(#stageIndigo)"/>
 
-  <!-- Top Custom Title Bar -->
-  <line x1="216" y1="54" x2="952" y2="54" stroke="#182744" stroke-width="1"/>
-  <text x="242" y="36" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="14" font-weight="700">Dashboard</text>
-  <rect x="330" y="21" width="128" height="22" rx="11" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45"/>
-  <circle cx="344" cy="32" r="4" fill="#10B981"/>
-  <text x="355" y="36" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="600">System Proxy ON</text>
+  <!-- ==================== WINDOW 1: COMPACT HOME (386x628 style) ==================== -->
+  <g transform="translate(88, 28)">
+    <rect x="0" y="0" width="360" height="584" rx="24" fill="#070D1D" stroke="#22365E" stroke-width="1.8"/>
 
-  <!-- Window Controls -->
-  <g transform="translate(860, 24)" opacity="0.75">
-    <line x1="0" y1="8" x2="11" y2="8" stroke="#94A3B8" stroke-width="1.5"/>
-    <rect x="28" y="2" width="10" height="10" rx="2" fill="none" stroke="#94A3B8" stroke-width="1.5"/>
-    <path d="M58 2 L68 12 M68 2 L58 12" stroke="#94A3B8" stroke-width="1.5" stroke-linecap="round"/>
-  </g>
+    <!-- Top Compact Title Bar -->
+    <g transform="translate(18, 16)">
+      <rect x="0" y="0" width="34" height="34" rx="10" fill="#0F1B33" stroke="#1E2F50"/>
+      <line x1="10" y1="12" x2="24" y2="12" stroke="#E2E8F0" stroke-width="1.8" stroke-linecap="round"/>
+      <line x1="10" y1="17" x2="24" y2="17" stroke="#E2E8F0" stroke-width="1.8" stroke-linecap="round"/>
+      <line x1="10" y1="22" x2="20" y2="22" stroke="#22D3EE" stroke-width="1.8" stroke-linecap="round"/>
 
-  <!-- Fixed Left Sidebar Rail -->
-  <rect x="9" y="9" width="206" height="562" rx="21" fill="#081020" fill-opacity="0.92"/>
-  <line x1="215" y1="9" x2="215" y2="571" stroke="#182744" stroke-width="1"/>
+      <text x="46" y="16" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="14.5" font-weight="800">Glory VPN</text>
+      <text x="46" y="30" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">● Isolated TUN (UDP)</text>
 
-  <!-- Sidebar Brand -->
-  <g transform="translate(28, 28)">
-    <rect x="0" y="0" width="38" height="38" rx="11" fill="url(#accentGrad)" fill-opacity="0.18" stroke="url(#accentGrad)" stroke-width="1.2"/>
-    <path d="M19 8 L28 12 V19 C28 25 24 29 19 31 C14 29 10 25 10 19 V12 Z" fill="url(#accentGrad)" fill-opacity="0.3" stroke="#22D3EE" stroke-width="1.5"/>
-    <path d="M20 13 L15 20 H19 L18 26 L23 19 H19 Z" fill="#F8FAFC"/>
-    <text x="48" y="18" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="800">Glory VPN</text>
-    <text x="48" y="33" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="600">Windows Desktop</text>
-  </g>
-
-  <!-- Sidebar Navigation Items -->
-  <g transform="translate(20, 96)">
-    <!-- Active Home -->
-    <rect x="0" y="0" width="176" height="42" rx="12" fill="url(#accentGrad)" fill-opacity="0.16" stroke="#22D3EE" stroke-opacity="0.45"/>
-    <rect x="0" y="9" width="3.5" height="24" rx="2" fill="#22D3EE"/>
-    <circle cx="24" cy="21" r="6" fill="none" stroke="#22D3EE" stroke-width="1.8"/>
-    <text x="42" y="25" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="700">Home</text>
-
-    <!-- Split Tunneling -->
-    <rect x="0" y="50" width="176" height="42" rx="12" fill="transparent"/>
-    <path d="M19 71 H29 M24 66 V76" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
-    <text x="42" y="75" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">Split Tunneling</text>
-    <rect x="144" y="62" width="22" height="18" rx="9" fill="#22D3EE" fill-opacity="0.16"/>
-    <text x="155" y="75" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">4</text>
-
-    <!-- Settings -->
-    <circle cx="24" cy="121" r="5.5" fill="none" stroke="#94A3B8" stroke-width="1.6"/>
-    <text x="42" y="125" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">Settings</text>
-
-    <!-- Live Logs -->
-    <rect x="18" y="165" width="12" height="12" rx="3" fill="none" stroke="#94A3B8" stroke-width="1.6"/>
-    <text x="42" y="175" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">Live Monitor</text>
-  </g>
-
-  <!-- Sidebar Account Quota Card -->
-  <g transform="translate(20, 424)">
-    <rect x="0" y="0" width="176" height="126" rx="16" fill="#0E182D" stroke="#1E2F50" stroke-width="1"/>
-    <text x="14" y="24" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Pro Subscriber</text>
-    <text x="14" y="42" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">Expiry: 28 Days Left</text>
-    <text x="14" y="68" fill="#CBD5E1" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">42.8 GB / 100 GB</text>
-    <rect x="14" y="78" width="148" height="7" rx="3.5" fill="#172540"/>
-    <rect x="14" y="78" width="64" height="7" rx="3.5" fill="url(#accentGrad)"/>
-    <rect x="14" y="96" width="148" height="20" rx="8" fill="#10B981" fill-opacity="0.14"/>
-    <text x="88" y="110" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">Active Subscription</text>
-  </g>
-
-  <!-- Main Column 1: Connect Orb & Live Speed Card -->
-  <g transform="translate(238, 76)">
-    <!-- Connection Card -->
-    <rect x="0" y="0" width="334" height="290" rx="20" fill="#0D162B" fill-opacity="0.88" stroke="#1E2F50" stroke-width="1.2"/>
-
-    <!-- Glowing Connect Orb -->
-    <circle cx="167" cy="112" r="76" fill="#22D3EE" fill-opacity="0.08"/>
-    <circle cx="167" cy="112" r="64" fill="none" stroke="url(#accentGrad)" stroke-width="2" stroke-opacity="0.55"/>
-    <circle cx="167" cy="112" r="54" fill="url(#orbGrad)" filter="url(#orbGlow)"/>
-    <!-- Power Icon -->
-    <path d="M167 90 V110" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
-    <path d="M153 98 A19 19 0 1 0 181 98" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
-
-    <text x="167" y="205" text-anchor="middle" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="18" font-weight="800">Connected</text>
-    <text x="167" y="226" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Germany | DE  •  68 ms  •  01:24:18</text>
-
-    <!-- Active Chips -->
-    <rect x="22" y="246" width="140" height="28" rx="9" fill="#111F3B" stroke="#22D3EE" stroke-opacity="0.35"/>
-    <text x="92" y="264" text-anchor="middle" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">Iran Bypass: ON</text>
-
-    <rect x="172" y="246" width="140" height="28" rx="9" fill="#111F3B" stroke="#6366F1" stroke-opacity="0.45"/>
-    <text x="242" y="264" text-anchor="middle" fill="#C7D2FE" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">Split Rules: Active</text>
-
-    <!-- Live Speed Sparkline Card -->
-    <rect x="0" y="306" width="334" height="168" rx="20" fill="#0D162B" fill-opacity="0.88" stroke="#1E2F50" stroke-width="1.2"/>
-    <text x="20" y="334" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="600">LIVE TRAFFIC</text>
-
-    <text x="20" y="364" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="20" font-weight="800">▼ 14.8 MB/s</text>
-    <text x="190" y="364" fill="#818CF8" font-family="Segoe UI, Inter, sans-serif" font-size="20" font-weight="800">▲ 2.4 MB/s</text>
-
-    <!-- Sparkline Graph -->
-    <path d="M 20 452 L 20 432 C 55 426, 75 408, 108 416 C 140 424, 165 390, 200 398 C 235 406, 265 382, 314 392 L 314 452 Z" fill="url(#sparkArea)"/>
-    <path d="M 20 432 C 55 426, 75 408, 108 416 C 140 424, 165 390, 200 398 C 235 406, 265 382, 314 392" fill="none" stroke="#22D3EE" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M 20 444 C 65 440, 110 434, 155 436 C 205 438, 255 426, 314 430" fill="none" stroke="#6366F1" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 3"/>
-  </g>
-
-  <!-- Main Column 2: Smart Server List -->
-  <g transform="translate(592, 76)">
-    <rect x="0" y="0" width="338" height="474" rx="20" fill="#0D162B" fill-opacity="0.88" stroke="#1E2F50" stroke-width="1.2"/>
-
-    <text x="20" y="32" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="15" font-weight="700">Servers (18)</text>
-    <rect x="218" y="13" width="100" height="28" rx="9" fill="url(#accentGrad)" fill-opacity="0.18" stroke="#22D3EE" stroke-opacity="0.5"/>
-    <text x="268" y="31" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">⚡ Auto Ping</text>
-
-    <!-- Search Input -->
-    <rect x="20" y="50" width="298" height="36" rx="11" fill="#081020" stroke="#1E2E4E" stroke-width="1"/>
-    <text x="36" y="73" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="12">Search locations...</text>
-
-    <!-- Server Row 1 (Active + Pinned) -->
-    <g transform="translate(20, 100)">
-      <rect x="0" y="0" width="298" height="62" rx="14" fill="#132343" stroke="#22D3EE" stroke-width="1.4"/>
-      <text x="16" y="27" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="14">★</text>
-      <text x="36" y="27" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="700">Germany | DE #1</text>
-      <text x="36" y="46" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">VLESS • XHTTP • TLS</text>
-      <rect x="228" y="18" width="56" height="24" rx="8" fill="#10B981" fill-opacity="0.18"/>
-      <text x="256" y="34" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">68 ms</text>
+      <!-- Window Controls -->
+      <line x1="286" y1="17" x2="296" y2="17" stroke="#64748B" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M312 12 L322 22 M322 12 L312 22" stroke="#64748B" stroke-width="1.6" stroke-linecap="round"/>
     </g>
 
-    <!-- Server Row 2 (Pinned) -->
-    <g transform="translate(20, 172)">
-      <rect x="0" y="0" width="298" height="62" rx="14" fill="#0B1325" stroke="#1B2A47" stroke-width="1"/>
-      <text x="16" y="27" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="14">★</text>
-      <text x="36" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600">Finland | FI #2</text>
-      <text x="36" y="46" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="11">VLESS • REALITY</text>
-      <rect x="228" y="18" width="56" height="24" rx="8" fill="#10B981" fill-opacity="0.16"/>
-      <text x="256" y="34" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">74 ms</text>
+    <!-- Quota Compact Strip -->
+    <g transform="translate(18, 66)">
+      <rect x="0" y="0" width="324" height="56" rx="14" fill="#0D162B" stroke="#1C2C4B"/>
+      <text x="14" y="22" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">Pro Plan • 28 Days Left</text>
+      <text x="310" y="22" text-anchor="end" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">42.8 / 100 GB</text>
+      <rect x="14" y="36" width="296" height="6" rx="3" fill="#172540"/>
+      <rect x="14" y="36" width="128" height="6" rx="3" fill="url(#accentGrad)"/>
     </g>
 
-    <!-- Server Row 3 -->
-    <g transform="translate(20, 244)">
-      <rect x="0" y="0" width="298" height="62" rx="14" fill="#0B1325" stroke="#1B2A47" stroke-width="1"/>
-      <text x="16" y="27" fill="#475569" font-family="Segoe UI, sans-serif" font-size="14">☆</text>
-      <text x="36" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600">Netherlands | NL</text>
-      <text x="36" y="46" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="11">VLESS • WS • TLS</text>
-      <rect x="228" y="18" width="56" height="24" rx="8" fill="#10B981" fill-opacity="0.16"/>
-      <text x="256" y="34" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">82 ms</text>
+    <!-- Hero Power Orb -->
+    <g transform="translate(180, 224)">
+      <circle cx="0" cy="0" r="78" fill="#10B981" fill-opacity="0.09"/>
+      <circle cx="0" cy="0" r="64" fill="none" stroke="url(#orbGrad)" stroke-width="2.2" stroke-opacity="0.6"/>
+      <circle cx="0" cy="0" r="52" fill="url(#orbGrad)" filter="url(#orbGlow)"/>
+      <path d="M0 -20 V-2" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+      <path d="M-14 -12 A19 19 0 1 0 14 -12" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
     </g>
 
-    <!-- Server Row 4 -->
-    <g transform="translate(20, 316)">
-      <rect x="0" y="0" width="298" height="62" rx="14" fill="#0B1325" stroke="#1B2A47" stroke-width="1"/>
-      <text x="16" y="27" fill="#475569" font-family="Segoe UI, sans-serif" font-size="14">☆</text>
-      <text x="36" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600">Sweden | SE</text>
-      <text x="36" y="46" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="11">TROJAN • TLS</text>
-      <rect x="228" y="18" width="56" height="24" rx="8" fill="#10B981" fill-opacity="0.16"/>
-      <text x="256" y="34" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">91 ms</text>
+    <text x="180" y="330" text-anchor="middle" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="19" font-weight="800">Connected</text>
+    <text x="180" y="350" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">01:24:18  •  UDP Voice Ready</text>
+
+    <!-- Live Speed Bar -->
+    <g transform="translate(18, 368)">
+      <rect x="0" y="0" width="156" height="44" rx="12" fill="#0D162B" stroke="#1C2C4B"/>
+      <text x="14" y="18" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="9.5" font-weight="700">DOWNLOAD</text>
+      <text x="14" y="35" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="800">▼ 14.8 MB/s</text>
+
+      <rect x="168" y="0" width="156" height="44" rx="12" fill="#0D162B" stroke="#1C2C4B"/>
+      <text x="182" y="18" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="9.5" font-weight="700">UPLOAD</text>
+      <text x="182" y="35" fill="#818CF8" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="800">▲ 2.4 MB/s</text>
     </g>
 
-    <!-- Server Row 5 -->
-    <g transform="translate(20, 388)">
-      <rect x="0" y="0" width="298" height="62" rx="14" fill="#0B1325" stroke="#1B2A47" stroke-width="1"/>
-      <text x="16" y="27" fill="#475569" font-family="Segoe UI, sans-serif" font-size="14">☆</text>
-      <text x="36" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600">Singapore | SG</text>
-      <text x="36" y="46" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="11">VMESS • WS • TLS</text>
-      <rect x="228" y="18" width="56" height="24" rx="8" fill="#F59E0B" fill-opacity="0.16"/>
-      <text x="256" y="34" text-anchor="middle" fill="#FBBF24" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">118 ms</text>
+    <!-- Single Active Server Selector Card (Vector Flag strictly on LEFT) -->
+    <g transform="translate(18, 428)">
+      <rect x="0" y="0" width="324" height="68" rx="16" fill="#122241" stroke="#22D3EE" stroke-width="1.4"/>
+      <!-- German Vector Flag on LEFT -->
+      <g transform="translate(14, 24)" clip-path="url(#flagClip)">
+        <rect x="0" y="0" width="28" height="7" fill="#111827"/>
+        <rect x="0" y="7" width="28" height="6.5" fill="#DC2626"/>
+        <rect x="0" y="13.5" width="28" height="6.5" fill="#FACC15"/>
+      </g>
+      <rect x="14" y="24" width="28" height="20" rx="5" fill="none" stroke="#334155" stroke-width="0.8"/>
+
+      <text x="54" y="29" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="800">Germany — Frankfurt #1</text>
+      <text x="54" y="48" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="600">⚡ Auto Best  •  VLESS XHTTP</text>
+
+      <rect x="242" y="22" width="52" height="24" rx="8" fill="#10B981" fill-opacity="0.18"/>
+      <text x="268" y="38" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">68 ms</text>
+      <path d="M304 28 L310 34 L304 40" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Quick Mode Pills (Isolated Split + Iran Bypass) -->
+    <g transform="translate(18, 512)">
+      <rect x="0" y="0" width="156" height="48" rx="13" fill="#0D162B" stroke="#6366F1" stroke-opacity="0.5"/>
+      <text x="14" y="21" fill="#C7D2FE" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">Split Tunnel</text>
+      <text x="14" y="37" fill="#818CF8" font-family="Segoe UI, Inter, sans-serif" font-size="10" font-weight="600">Discord Only (UDP)</text>
+
+      <rect x="168" y="0" width="156" height="48" rx="13" fill="#0D162B" stroke="#10B981" stroke-opacity="0.45"/>
+      <text x="182" y="21" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">Bypass Iran</text>
+      <text x="182" y="37" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10" font-weight="600">Active • Direct</text>
+    </g>
+  </g>
+
+  <!-- ==================== WINDOW 2: COMPACT SERVER PICKER ==================== -->
+  <g transform="translate(512, 28)">
+    <rect x="0" y="0" width="360" height="584" rx="24" fill="#070D1D" stroke="#22365E" stroke-width="1.8"/>
+
+    <!-- Header -->
+    <g transform="translate(18, 16)">
+      <rect x="0" y="0" width="34" height="34" rx="10" fill="#0F1B33" stroke="#1E2F50"/>
+      <path d="M20 11 L13 17 L20 23" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="46" y="22" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="15" font-weight="800">Locations (18)</text>
+      <rect x="242" y="3" width="82" height="28" rx="9" fill="url(#accentGrad)" fill-opacity="0.2" stroke="#22D3EE" stroke-opacity="0.55"/>
+      <text x="283" y="21" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">⚡ Ping All</text>
+    </g>
+
+    <!-- Search Bar -->
+    <rect x="18" y="66" width="324" height="38" rx="12" fill="#0D162B" stroke="#1E2F50"/>
+    <text x="34" y="89" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="12">Search countries or servers...</text>
+
+    <!-- Auto Best Server Tile -->
+    <g transform="translate(18, 116)">
+      <rect x="0" y="0" width="324" height="52" rx="14" fill="#10213D" stroke="#22D3EE" stroke-opacity="0.5"/>
+      <circle cx="28" cy="26" r="14" fill="url(#accentGrad)" fill-opacity="0.2"/>
+      <text x="28" y="31" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, sans-serif" font-size="13" font-weight="800">⚡</text>
+      <text x="52" y="24" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800">Auto Best Server</text>
+      <text x="52" y="40" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">Lowest ping &amp; automatic failover</text>
+      <rect x="266" y="15" width="44" height="22" rx="8" fill="#22D3EE" fill-opacity="0.2"/>
+      <text x="288" y="30" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="10" font-weight="800">ON</text>
+    </g>
+
+    <!-- Row 1: Germany (Active + Pinned) -->
+    <g transform="translate(18, 182)">
+      <rect x="0" y="0" width="324" height="62" rx="14" fill="#132343" stroke="#22D3EE" stroke-width="1.4"/>
+      <g transform="translate(14, 21)" clip-path="url(#flagClip)">
+        <rect x="0" y="0" width="28" height="7" fill="#111827"/>
+        <rect x="0" y="7" width="28" height="6.5" fill="#DC2626"/>
+        <rect x="0" y="13.5" width="28" height="6.5" fill="#FACC15"/>
+      </g>
+      <text x="54" y="27" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700">Germany — Frankfurt #1</text>
+      <text x="54" y="45" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • XHTTP • TLS</text>
+      <rect x="228" y="19" width="52" height="24" rx="8" fill="#10B981" fill-opacity="0.18"/>
+      <text x="254" y="35" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">68 ms</text>
+      <text x="302" y="36" text-anchor="middle" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="15">★</text>
+    </g>
+
+    <!-- Row 2: Finland -->
+    <g transform="translate(18, 254)">
+      <rect x="0" y="0" width="324" height="62" rx="14" fill="#0D162B" stroke="#1C2C4B"/>
+      <g transform="translate(14, 21)" clip-path="url(#flagClip)">
+        <rect x="0" y="0" width="28" height="20" fill="#F8FAFC"/>
+        <rect x="7" y="0" width="5" height="20" fill="#1D4ED8"/>
+        <rect x="0" y="7.5" width="28" height="5" fill="#1D4ED8"/>
+      </g>
+      <text x="54" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">Finland — Helsinki #2</text>
+      <text x="54" y="45" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • REALITY</text>
+      <rect x="228" y="19" width="52" height="24" rx="8" fill="#10B981" fill-opacity="0.16"/>
+      <text x="254" y="35" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">74 ms</text>
+      <text x="302" y="36" text-anchor="middle" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="15">★</text>
+    </g>
+
+    <!-- Row 3: Netherlands -->
+    <g transform="translate(18, 326)">
+      <rect x="0" y="0" width="324" height="62" rx="14" fill="#0D162B" stroke="#1C2C4B"/>
+      <g transform="translate(14, 21)" clip-path="url(#flagClip)">
+        <rect x="0" y="0" width="28" height="7" fill="#DC2626"/>
+        <rect x="0" y="7" width="28" height="6.5" fill="#F8FAFC"/>
+        <rect x="0" y="13.5" width="28" height="6.5" fill="#2563EB"/>
+      </g>
+      <text x="54" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">Netherlands — Amsterdam</text>
+      <text x="54" y="45" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • WS • TLS</text>
+      <rect x="228" y="19" width="52" height="24" rx="8" fill="#10B981" fill-opacity="0.16"/>
+      <text x="254" y="35" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">82 ms</text>
+      <text x="302" y="36" text-anchor="middle" fill="#475569" font-family="Segoe UI, sans-serif" font-size="15">☆</text>
+    </g>
+
+    <!-- Row 4: Sweden -->
+    <g transform="translate(18, 398)">
+      <rect x="0" y="0" width="324" height="62" rx="14" fill="#0D162B" stroke="#1C2C4B"/>
+      <g transform="translate(14, 21)" clip-path="url(#flagClip)">
+        <rect x="0" y="0" width="28" height="20" fill="#1D4ED8"/>
+        <rect x="7" y="0" width="4.5" height="20" fill="#FACC15"/>
+        <rect x="0" y="8" width="28" height="4.5" fill="#FACC15"/>
+      </g>
+      <text x="54" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">Sweden — Stockholm</text>
+      <text x="54" y="45" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">TROJAN • TLS</text>
+      <rect x="228" y="19" width="52" height="24" rx="8" fill="#10B981" fill-opacity="0.16"/>
+      <text x="254" y="35" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">91 ms</text>
+      <text x="302" y="36" text-anchor="middle" fill="#475569" font-family="Segoe UI, sans-serif" font-size="15">☆</text>
+    </g>
+
+    <!-- Row 5: France -->
+    <g transform="translate(18, 470)">
+      <rect x="0" y="0" width="324" height="62" rx="14" fill="#0D162B" stroke="#1C2C4B"/>
+      <g transform="translate(14, 21)" clip-path="url(#flagClip)">
+        <rect x="0" y="0" width="9.3" height="20" fill="#2563EB"/>
+        <rect x="9.3" y="0" width="9.4" height="20" fill="#F8FAFC"/>
+        <rect x="18.7" y="0" width="9.3" height="20" fill="#DC2626"/>
+      </g>
+      <text x="54" y="27" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="600">France — Paris</text>
+      <text x="54" y="45" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VMESS • WS • TLS</text>
+      <rect x="228" y="19" width="52" height="24" rx="8" fill="#F59E0B" fill-opacity="0.16"/>
+      <text x="254" y="35" text-anchor="middle" fill="#FBBF24" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">104 ms</text>
+      <text x="302" y="36" text-anchor="middle" fill="#475569" font-family="Segoe UI, sans-serif" font-size="15">☆</text>
     </g>
   </g>
 </svg>

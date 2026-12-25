@@ -400,7 +400,7 @@ jobs:
             -p:FileVersion="$ver.0" `
             -o windows-app/publish-win-x64
 
-      - name: Bundle Xray-core v26 & Iran Geo Assets
+      - name: Bundle Xray-core v26, sing-box v1.11.15 TUN, Wintun & Iran Geo Assets
         shell: pwsh
         run: |
           $coreDir = "windows-app/publish-win-x64/core"
@@ -429,7 +429,27 @@ jobs:
           Copy-Item $xrayExe.FullName -Destination "$coreDir/xray.exe" -Force
           & "$coreDir/xray.exe" version
 
-          # 2. Iran-optimized geoip.dat & geosite.dat for Xray-core (with Xray bundled fallback)
+          # 2. Official SagerNet/sing-box v1.11.15 Windows x64 (Isolated Wintun TUN for UDP / Discord Voice & Streaming)
+          $singBoxUrl = "https://github.com/SagerNet/sing-box/releases/download/v1.11.15/sing-box-1.11.15-windows-amd64.zip"
+          Write-Host "Downloading pinned sing-box v1.11.15 from $singBoxUrl ..."
+          Invoke-WebRequest -Uri $singBoxUrl -OutFile "singbox.zip"
+          Expand-Archive -Path "singbox.zip" -DestinationPath "singbox_tmp" -Force
+          $singBoxExe = Get-ChildItem -Path "singbox_tmp" -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+          if (-not $singBoxExe) { throw "sing-box.exe not found in sing-box-1.11.15-windows-amd64.zip!" }
+          Copy-Item $singBoxExe.FullName -Destination "$coreDir/sing-box.exe" -Force
+          & "$coreDir/sing-box.exe" version
+
+          # 3. Official WireGuard Wintun 0.14.1 (amd64) driver DLL next to sing-box.exe
+          $wintunUrl = "https://www.wintun.net/builds/wintun-0.14.1.zip"
+          Write-Host "Downloading official wintun 0.14.1 from $wintunUrl ..."
+          Invoke-WebRequest -Uri $wintunUrl -OutFile "wintun.zip"
+          Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_tmp" -Force
+          $wintunDll = Get-ChildItem -Path "wintun_tmp" -Recurse -Filter "wintun.dll" |
+            Where-Object { $_.FullName -match "amd64" } | Select-Object -First 1
+          if (-not $wintunDll) { throw "amd64 wintun.dll not found in wintun-0.14.1.zip!" }
+          Copy-Item $wintunDll.FullName -Destination "$coreDir/wintun.dll" -Force
+
+          # 4. Iran-optimized geoip.dat & geosite.dat for Xray-core (with Xray bundled fallback)
           try {
             Invoke-WebRequest -Uri "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat" -OutFile "$coreDir/geoip.dat"
             Invoke-WebRequest -Uri "https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat" -OutFile "$coreDir/geosite.dat"
@@ -442,9 +462,15 @@ jobs:
             if ($geoSite) { Copy-Item $geoSite.FullName -Destination "$coreDir/geosite.dat" -Force }
           }
 
+          # Verify all critical core binaries are present
+          foreach ($req in @("xray.exe", "sing-box.exe", "wintun.dll")) {
+            if (-not (Test-Path "$coreDir/$req")) {
+              throw "Required core asset missing: $coreDir/$req"
+            }
+          }
           Get-ChildItem $coreDir
 
-      - name: Verify Xray-core v26 Dual-Inbound & Split-Routing Configs (All Protocols)
+      - name: Verify Xray-core v26 & sing-box v1.11.15 Isolated TUN Split-Routing Configs
         shell: pwsh
         run: |
           $exe = (Resolve-Path "windows-app/publish-win-x64/GloryVPN.exe").Path

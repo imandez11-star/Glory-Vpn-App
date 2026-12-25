@@ -21,6 +21,7 @@ import android.os.Process
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +69,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -77,6 +80,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -91,10 +95,13 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -112,6 +119,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private enum class GloryDashScreen {
     HOME,
+    SERVERS,
     LOGS,
     SPLIT_TUNNELING,
     SETTINGS
@@ -504,6 +512,7 @@ class GloryDashboardActivity : ComponentActivity() {
                                     )
                                 )
                             },
+                            onOpenServers = { currentScreen = GloryDashScreen.SERVERS },
                             onOpenSettings = { currentScreen = GloryDashScreen.SETTINGS },
                             onOpenManageDevices = { openManageDevicesDialog() },
                             onOpenExternalUrl = { url -> openSafeExternalUrl(url) },
@@ -511,6 +520,30 @@ class GloryDashboardActivity : ComponentActivity() {
                             onToggleLanguage = { isPersian = GlorySessionPrefs.toggleLanguage(this) },
                             onRequestLogout = { showLogoutDialog = true },
                             onDismissError = { coreErrorBanner = null }
+                        )
+                    }
+
+                    GloryDashScreen.SERVERS -> {
+                        GloryProductionServersScreen(
+                            isPersian = isPersian,
+                            servers = servers,
+                            selectedGuid = selectedGuid,
+                            autoBestServer = autoBestServer,
+                            pinnedServerKeys = pinnedServerKeys,
+                            isTestingPings = isTestingPings,
+                            onBack = { currentScreen = GloryDashScreen.HOME },
+                            onSelectServer = { guid ->
+                                onSelectManualServer(guid)
+                                currentScreen = GloryDashScreen.HOME
+                            },
+                            onBestServerClick = {
+                                currentScreen = GloryDashScreen.HOME
+                                connectToBestServer()
+                            },
+                            onTogglePinServer = { pinKey -> togglePinServer(pinKey) },
+                            onTestAllPings = { runConcurrentPingAndSort(autoSelectBest = autoBestServer) },
+                            onTestSinglePing = { guid -> pingSingleServer(guid) },
+                            onRefreshSub = { refreshFromCloudflare() }
                         )
                     }
 
@@ -1598,6 +1631,7 @@ private fun GloryHomeScaffold(
     onCheckUpdates: () -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenCoreSettings: () -> Unit,
+    onOpenServers: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenManageDevices: () -> Unit,
     onOpenExternalUrl: (String) -> Unit,
@@ -1866,162 +1900,466 @@ private fun GloryHomeScaffold(
                         )
                     }
 
-                    // Smart Best Server Card
-                    item(key = "best_server") {
+                    // Single Default / Best Server Selector Card (FLAG ALWAYS ON LEFT -> Opens Full Server List)
+                    item(key = "active_server_selector") {
+                        val displayNode = selectedNode ?: fastestServer
+                        val cleanName = displayNode?.let { GloryCountryFlagParser.stripFlagEmoji(it.remark) }
+                            ?: if (isPersian) "انتخاب سرور" else "Select Location"
+                        val isBest = displayNode != null && (autoBestServer || (fastestServer != null && displayNode.guid == fastestServer.guid))
+
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .testTag("home_server_selector_card")
                                 .clip(RoundedCornerShape(20.dp))
-                                .clickable(onClick = onBestServerClick),
+                                .clickable(onClick = onOpenServers),
                             shape = RoundedCornerShape(20.dp),
-                            color = if (autoBestServer) palette.accentContainer else palette.card,
-                            border = BorderStroke(
-                                if (autoBestServer) 1.5.dp else 1.dp,
-                                if (autoBestServer) palette.accent else palette.border
-                            ),
+                            color = palette.card,
+                            border = BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.65f)),
                             shadowElevation = if (palette.isDark) 0.dp else 3.dp
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(RoundedCornerShape(13.dp))
-                                            .background(palette.accent.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
+                                    // LEFT: Crisp Vector Country Flag
+                                    GloryCountryFlagBadge(
+                                        remark = displayNode?.remark ?: "",
+                                        modifier = Modifier.size(width = 42.dp, height = 28.dp)
+                                    )
+
+                                    // CENTER: Server Name + Best/Protocol Meta
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
-                                        Icon(imageVector = GloryIcons.Sparkle, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
-                                    }
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = cleanName,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = palette.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (isBest) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = palette.accentContainer
+                                                ) {
+                                                    Text(
+                                                        text = if (isPersian) "⚡ بهترین" else "⚡ Best",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = palette.accent,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Text(
-                                            text = if (isPersian) "اتصال هوشمند به بهترین سرور" else "Smart Connect (Best Server)",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = palette.textPrimary
-                                        )
-                                        Text(
-                                            text = if (fastestServer != null) {
-                                                "${fastestServer.remark} • ${fastestServer.pingMs} ms"
+                                            text = if (displayNode != null) {
+                                                val countTxt = if (isPersian) "${GloryJalali.toPersianDigits(servers.size.toString())} سرور" else "${servers.size} locations"
+                                                "${displayNode.protocol} • $countTxt"
                                             } else {
-                                                if (isPersian) "انتخاب خودکار کم‌ترین پینگ" else "Auto-picks lowest latency server"
+                                                if (isPersian) "برای مشاهده لیست سرورها لمس کنید" else "Tap to choose a server"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (fastestServer != null) palette.emerald else palette.textMuted,
+                                            color = palette.textMuted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(shape = RoundedCornerShape(10.dp), color = palette.accent) {
-                                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                        if (isTestingPings && fastestServer == null) {
-                                            CircularProgressIndicator(color = palette.onAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                        } else {
+
+                                    // RIGHT: Ping Pill + Chevron
+                                    val pingVal = displayNode?.pingMs
+                                    if (pingVal != null && pingVal > 0) {
+                                        val pingColor = when {
+                                            pingVal < 180 -> palette.emerald
+                                            pingVal < 450 -> palette.amber
+                                            else -> palette.crimson
+                                        }
+                                        Surface(shape = RoundedCornerShape(8.dp), color = palette.elevated) {
                                             Text(
-                                                text = if (isPersian) "بهترین سرور" else "Best Server",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = palette.onAccent
+                                                text = "$pingVal ms",
+                                                fontFamily = GloryMonoFont,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = pingColor,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
                                         }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(palette.elevated),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = GloryIcons.ChevronRight,
+                                            contentDescription = if (isPersian) "لیست سرورها" else "Server list",
+                                            tint = palette.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Servers Header
-                    item(key = "servers_header") {
+                    // Clean Quick Routing Controls (Bypass Iran + Split Tunneling)
+                    item(key = "quick_controls") {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.card,
+                                border = BorderStroke(1.dp, palette.border)
+                            ) {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(imageVector = GloryIcons.Server, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
                                     Text(
-                                        text = if (isPersian) "سرورهای اشتراک" else "Servers",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = palette.textPrimary
+                                        text = if (isPersian) "سایت‌های ایران" else "Bypass Iran",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    Surface(shape = RoundedCornerShape(50), color = palette.elevated) {
+                                    Switch(
+                                        checked = bypassIran,
+                                        onCheckedChange = onToggleBypassIran,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = palette.accent,
+                                            uncheckedThumbColor = palette.textMuted,
+                                            uncheckedTrackColor = palette.elevated
+                                        )
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(onClick = onOpenSplitTunneling),
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.card,
+                                border = BorderStroke(1.dp, if (splitEnabled) palette.accent.copy(alpha = 0.6f) else palette.border)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (isPersian) "اسپلیت تانل" else "Split Tunnel",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (splitEnabled) palette.accentContainer else palette.elevated
+                                    ) {
                                         Text(
-                                            text = if (isPersian) GloryJalali.toPersianDigits(servers.size.toString()) else servers.size.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.accent,
+                                            text = if (splitEnabled) {
+                                                if (splitCount > 0) "$splitCount" else "ON"
+                                            } else "OFF",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (splitEnabled) palette.accent else palette.textMuted,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = if (isPersian) "پین‌شده‌ها در بالا • مرتب بر اساس پینگ" else "Pinned first • sorted by lowest latency",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSubtle
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = onTestAllPings,
-                                enabled = servers.isNotEmpty() && !isTestingPings,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, palette.border),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = palette.card,
-                                    contentColor = palette.accent
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                if (isTestingPings) {
-                                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                                } else {
-                                    Icon(imageVector = GloryIcons.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (isTestingPings) {
-                                        if (isPersian) "در حال پینگ..." else "Pinging..."
-                                    } else {
-                                        if (isPersian) "تست پینگ" else "Ping All"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium
-                                )
                             }
                         }
                     }
 
-                    // Server list
-                    if (servers.isEmpty()) {
-                        item(key = "empty") {
+                    item(key = "bottom_pad") { Spacer(modifier = Modifier.height(16.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GloryProductionServersScreen(
+    isPersian: Boolean,
+    servers: List<GloryV2rayNode>,
+    selectedGuid: String?,
+    autoBestServer: Boolean,
+    pinnedServerKeys: Set<String>,
+    isTestingPings: Boolean,
+    onBack: () -> Unit,
+    onSelectServer: (String) -> Unit,
+    onBestServerClick: () -> Unit,
+    onTogglePinServer: (String) -> Unit,
+    onTestAllPings: () -> Unit,
+    onTestSinglePing: (String) -> Unit,
+    onRefreshSub: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    val palette = LocalGloryPalette.current
+    var searchQuery by remember { mutableStateOf("") }
+    val fastestServer = remember(servers) { GlorySubscriptionBridge.findFastestNode(servers) }
+    val filteredServers = remember(servers, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) servers
+        else servers.filter { node ->
+            node.remark.contains(q, ignoreCase = true) ||
+                node.protocol.contains(q, ignoreCase = true) ||
+                GloryCountryFlagParser.detectCountryCode(node.remark).contains(q, ignoreCase = true)
+        }
+    }
+
+    Scaffold(
+        containerColor = palette.background,
+        contentWindowInsets = WindowInsets.safeDrawing
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 600.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Top Bar
+                item(key = "servers_top_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = palette.card,
                                 border = BorderStroke(1.dp, palette.border)
                             ) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.testTag("servers_back_button")
                                 ) {
-                                    Text(
-                                        text = if (isPersian) "سروری یافت نشد. روی بروزرسانی بزنید." else "No servers found. Tap Sync.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = palette.textMuted,
-                                        textAlign = TextAlign.Center
+                                    Icon(
+                                        imageVector = GloryIcons.Back,
+                                        contentDescription = if (isPersian) "بازگشت" else "Back",
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                }
+                            }
+                            Text(
+                                text = if (isPersian) "انتخاب سرور" else "Locations",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = palette.textPrimary
+                            )
+                            Surface(shape = RoundedCornerShape(50), color = palette.elevated) {
+                                Text(
+                                    text = if (isPersian) GloryJalali.toPersianDigits(servers.size.toString()) else servers.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onTestAllPings,
+                            enabled = servers.isNotEmpty() && !isTestingPings,
+                            modifier = Modifier.testTag("servers_ping_all_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.border),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = palette.card,
+                                contentColor = palette.accent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            if (isTestingPings) {
+                                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            } else {
+                                Icon(imageVector = GloryIcons.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isTestingPings) {
+                                    if (isPersian) "پینگ..." else "Pinging..."
+                                } else {
+                                    if (isPersian) "تست پینگ" else "Ping All"
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+
+                // Search Bar
+                item(key = "servers_search") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("servers_search_input"),
+                        placeholder = {
+                            Text(
+                                text = if (isPersian) "جستجوی کشور یا نام سرور..." else "Search country or server...",
+                                color = palette.textMuted,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = GloryIcons.Close,
+                                        contentDescription = "Clear",
+                                        tint = palette.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.accent,
+                            unfocusedBorderColor = palette.border,
+                            focusedContainerColor = palette.card,
+                            unfocusedContainerColor = palette.card,
+                            focusedTextColor = palette.textPrimary,
+                            unfocusedTextColor = palette.textPrimary,
+                            cursorColor = palette.accent
+                        )
+                    )
+                }
+
+                // Auto Best Server Tile
+                item(key = "servers_auto_best") {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("servers_best_tile")
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onBestServerClick),
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (autoBestServer) palette.accentContainer else palette.card,
+                        border = BorderStroke(
+                            if (autoBestServer) 1.5.dp else 1.dp,
+                            if (autoBestServer) palette.accent else palette.border
+                        )
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 38.dp, height = 26.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(palette.accent.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = GloryIcons.Sparkle,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (isPersian) "بهترین سرور خودکار" else "Best Location (Auto)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.textPrimary
+                                    )
+                                    Text(
+                                        text = if (fastestServer != null) {
+                                            "${GloryCountryFlagParser.stripFlagEmoji(fastestServer.remark)} • ${fastestServer.pingMs} ms"
+                                        } else {
+                                            if (isPersian) "انتخاب خودکار کمترین پینگ" else "Auto-picks lowest latency"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (fastestServer != null) palette.emerald else palette.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(shape = RoundedCornerShape(8.dp), color = palette.accent) {
+                                    Text(
+                                        text = if (isPersian) "خودکار" else "Auto",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.onAccent,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Server Rows (Left-Aligned Vector Country Flags)
+                if (filteredServers.isEmpty()) {
+                    item(key = "servers_empty") {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
+                            color = palette.card,
+                            border = BorderStroke(1.dp, palette.border)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = if (servers.isEmpty()) {
+                                        if (isPersian) "سروری یافت نشد. روی بروزرسانی بزنید." else "No servers found. Tap Sync."
+                                    } else {
+                                        if (isPersian) "سروری با این جستجو پیدا نشد." else "No servers match your search."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textMuted,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (servers.isEmpty()) {
                                     Button(
                                         onClick = onRefreshSub,
                                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
@@ -2031,26 +2369,26 @@ private fun GloryHomeScaffold(
                                 }
                             }
                         }
-                    } else {
-                        items(servers, key = { it.guid }) { node ->
-                            val isSelected = node.guid == selectedNode?.guid
-                            val isPinned = node.stablePinKey in pinnedServerKeys
-                            val isFastest = fastestServer != null && node.guid == fastestServer.guid
-                            ProdServerCard(
-                                isPersian = isPersian,
-                                node = node,
-                                isSelected = isSelected,
-                                isPinned = isPinned,
-                                isFastest = isFastest,
-                                onSelect = { onSelectServer(node.guid) },
-                                onTogglePin = { onTogglePinServer(node.stablePinKey) },
-                                onPingClick = { onTestSinglePing(node.guid) }
-                            )
-                        }
                     }
-
-                    item(key = "bottom_pad") { Spacer(modifier = Modifier.height(16.dp)) }
+                } else {
+                    items(filteredServers, key = { it.guid }) { node ->
+                        val isSelected = node.guid == selectedGuid
+                        val isPinned = node.stablePinKey in pinnedServerKeys
+                        val isFastest = fastestServer != null && node.guid == fastestServer.guid
+                        ProdServerCard(
+                            isPersian = isPersian,
+                            node = node,
+                            isSelected = isSelected,
+                            isPinned = isPinned,
+                            isFastest = isFastest,
+                            onSelect = { onSelectServer(node.guid) },
+                            onTogglePin = { onTogglePinServer(node.stablePinKey) },
+                            onPingClick = { onTestSinglePing(node.guid) }
+                        )
+                    }
                 }
+
+                item(key = "servers_bottom_pad") { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
     }
@@ -2314,6 +2652,8 @@ private fun ProdServerCard(
     onPingClick: () -> Unit
 ) {
     val palette = LocalGloryPalette.current
+    val cleanName = remember(node.remark) { GloryCountryFlagParser.stripFlagEmoji(node.remark) }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -2331,121 +2671,150 @@ private fun ProdServerCard(
         ),
         shadowElevation = if (palette.isDark) 0.dp else 2.dp
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
+        // Strict LTR row inside server card so the crisp vector Country Flag ALWAYS sits cleanly on the LEFT
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) palette.accent else if (isPinned) palette.amber else palette.border)
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = node.remark,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (isSelected) {
-                            Icon(imageVector = GloryIcons.CheckCircle, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(shape = RoundedCornerShape(6.dp), color = palette.elevated) {
-                            Text(
-                                text = node.protocol,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.accent,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        if (isPinned) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = palette.amberContainer) {
-                                Text(
-                                    text = if (isPersian) "پین‌شده" else "Pinned",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = palette.amber,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        if (isFastest) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = palette.emeraldContainer) {
-                                Text(
-                                    text = if (isPersian) "سریع‌ترین" else "Fastest",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = palette.emerald,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        if (node.transport.isNotBlank() && !isPinned) {
-                            Text(
-                                text = node.transport,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onTogglePin) {
-                    Icon(
-                        imageVector = if (isPinned) GloryIcons.PinFilled else GloryIcons.PinOutline,
-                        contentDescription = if (isPinned) {
-                            if (isPersian) "حذف پین" else "Unpin"
-                        } else {
-                            if (isPersian) "پین سرور" else "Pin"
-                        },
-                        tint = if (isPinned) palette.amber else palette.textSubtle,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onPingClick),
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.elevated,
-                    border = BorderStroke(1.dp, palette.border)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                        when {
-                            node.isTestingPing -> CircularProgressIndicator(color = palette.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                            node.pingMs == null -> Text("-- ms", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
-                            node.pingMs < 0 -> Text(if (isPersian) "ناموفق" else "Timeout", style = MaterialTheme.typography.labelSmall, color = palette.crimson)
-                            else -> {
-                                val pingColor = when {
-                                    node.pingMs < 180 -> palette.emerald
-                                    node.pingMs < 450 -> palette.amber
-                                    else -> palette.crimson
-                                }
-                                Text(
-                                    text = "${node.pingMs} ms",
-                                    fontFamily = GloryMonoFont,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = pingColor
+                    // LEFT: Crisp Vector Country Flag
+                    GloryCountryFlagBadge(
+                        remark = node.remark,
+                        modifier = Modifier.size(width = 38.dp, height = 26.dp)
+                    )
+
+                    // CENTER: Clean Server Name + Protocol / Pinned / Fastest Badges
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = cleanName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = GloryIcons.CheckCircle,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = palette.elevated) {
+                                Text(
+                                    text = node.protocol,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (isPinned) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = palette.amberContainer) {
+                                    Text(
+                                        text = if (isPersian) "پین‌شده" else "Pinned",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.amber,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (isFastest) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = palette.emeraldContainer) {
+                                    Text(
+                                        text = if (isPersian) "سریع‌ترین" else "Fastest",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.emerald,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (node.transport.isNotBlank() && !isPinned) {
+                                Text(
+                                    text = node.transport,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // RIGHT: Latency Pill + Pin Icon
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onPingClick),
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.elevated,
+                        border = BorderStroke(1.dp, palette.border)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                node.isTestingPing -> CircularProgressIndicator(
+                                    color = palette.accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                node.pingMs == null -> Text("-- ms", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                                node.pingMs < 0 -> Text(
+                                    if (isPersian) "ناموفق" else "Timeout",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.crimson
+                                )
+                                else -> {
+                                    val pingColor = when {
+                                        node.pingMs < 180 -> palette.emerald
+                                        node.pingMs < 450 -> palette.amber
+                                        else -> palette.crimson
+                                    }
+                                    Text(
+                                        text = "${node.pingMs} ms",
+                                        fontFamily = GloryMonoFont,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = pingColor
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    IconButton(onClick = onTogglePin) {
+                        Icon(
+                            imageVector = if (isPinned) GloryIcons.PinFilled else GloryIcons.PinOutline,
+                            contentDescription = if (isPinned) {
+                                if (isPersian) "حذف پین" else "Unpin"
+                            } else {
+                                if (isPersian) "پین سرور" else "Pin"
+                            },
+                            tint = if (isPinned) palette.amber else palette.textSubtle,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

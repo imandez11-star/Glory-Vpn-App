@@ -315,11 +315,13 @@ public static class XrayConfigBuilder
         int directSocksPort,
         int directHttpPort)
     {
+        // routeOnly=true lets Xray sniff SNI/HTTP Host for domain/Iran routing
+        // without rewriting destination packets — essential for raw Discord Voice/WebRTC UDP & DTLS/SRTP!
         var sniffing = new Dictionary<string, object>
         {
             ["enabled"] = true,
             ["destOverride"] = new[] { "http", "tls", "quic" },
-            ["routeOnly"] = false
+            ["routeOnly"] = true
         };
 
         var inbounds = new List<object>
@@ -334,6 +336,7 @@ public static class XrayConfigBuilder
                 {
                     ["auth"] = "noauth",
                     ["udp"] = true,
+                    ["ip"] = "127.0.0.1",
                     ["userLevel"] = 0
                 },
                 ["sniffing"] = sniffing

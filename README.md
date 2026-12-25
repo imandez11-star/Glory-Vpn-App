@@ -53,7 +53,7 @@ Get the latest version directly from the **[Releases Page](../../releases/latest
 - **Live Subscription Status:** See your remaining data, exact expiry date (Shamsi & Gregorian), and live download/upload speed.
 - **QR Code & Link Sign-In:** Sign in by pasting your subscription link or scanning a QR code (camera or gallery on Android).
 - **Persian & English + Dark & Light Themes:** Switch language and theme anytime.
-- **No Admin Required on Windows:** Runs cleanly on Windows without administrator prompts, with automatic proxy cleanup when you exit.
+- **Isolated TUN (Full UDP) & Smart System Proxy on Windows:** Supports Discord Voice, Go Live streaming, and per-app split tunneling without affecting other Windows apps, with automatic System Proxy fallback.
 
 ---
 

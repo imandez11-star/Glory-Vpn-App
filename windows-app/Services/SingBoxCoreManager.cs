@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using GloryVpn.Windows.Models;
@@ -18,13 +19,19 @@ public sealed record LiveTrafficSample(
 );
 
 /// <summary>
-/// Pure Xray-core v26 + SmartProxyDispatcher Windows System Proxy engine (Zero TUN / Zero Wintun / Zero UAC).
+/// Dual-mode Glory VPN Windows Engine:
 ///
-/// Pipeline:
-///   Windows Apps / System Proxy (127.0.0.1:DispatchHttpPort / DispatchSocksPort)
-///     -> SmartProxyDispatcher (identifies client .exe via Windows iphlpapi.dll GetExtendedTcpTable)
-///        -> Bypassed App  -> Xray `direct-http` / `direct-socks` -> `freedom` (Direct Internet)
-///        -> Proxied App   -> Xray `proxy-http`  / `proxy-socks`  -> Domain/IP/Iran Split Rules -> VPN or Direct
+/// 1. Isolated TUN Mode (Default when running as Administrator & sing-box.exe is bundled):
+///    Windows Apps (TCP + UDP / Discord Voice & Go Live)
+///      -> sing-box Wintun (`glory-tun`, strict_route=false, per-app process_name isolation)
+///         -> Bypassed / Unselected Apps -> Physical NIC (direct, zero interference!)
+///         -> Proxied Apps (TCP + UDP)   -> Xray-core v26 `proxy-socks` (127.0.0.1, udp=true) -> VPN Server
+///
+/// 2. System Proxy Mode (Automatic zero-UAC fallback or explicit user choice):
+///    Windows System Proxy (127.0.0.1:DispatchHttpPort)
+///      -> SmartProxyDispatcher (Windows iphlpapi.dll PID detection)
+///         -> Bypassed App -> Xray `direct-http`/`direct-socks` -> Direct
+///         -> Proxied App  -> Xray `proxy-http`/`proxy-socks`   -> VPN Server
 /// </summary>
 public sealed class SingBoxCoreManager : IDisposable
 {
@@ -42,7 +49,9 @@ public sealed class SingBoxCoreManager : IDisposable
     private readonly object _procLock = new();
 
     private Process? _xrayProcess;
+    private Process? _singBoxTunProcess;
     private volatile bool _intentionalStop;
+    private volatile WindowsProxyMode _activeMode = WindowsProxyMode.SystemProxy;
 
     private int _dispatchSocksPort = 10808;
     private int _dispatchHttpPort = 10809;
@@ -58,13 +67,23 @@ public sealed class SingBoxCoreManager : IDisposable
     private int _xrayStatsBusy;
     private volatile string? _lastCoreError;
 
+    // Remembered active TUN parameters for clean live-restarting of sing-box when split rules change
+    private ServerNode? _activeNode;
+    private string _activePhysicalDnsIp = "223.5.5.5";
+    private string? _activeResolvedServerIp;
+    private bool _activeBypassIran = true;
+
     public event Action<string, LogLevel>? LogReceived;
     public event Action<string?>? CoreExited;
     public event Action? SplitActivityChanged;
 
-    public int ActiveHttpProxyPort => _dispatchHttpPort;
-    public int ActiveSocksProxyPort => _dispatchSocksPort;
-    public string ActiveEngineLabel => "Xray v26 • System Proxy";
+    public int ActiveHttpProxyPort => _activeMode == WindowsProxyMode.Tun ? _xrayProxyHttpPort : _dispatchHttpPort;
+    public int ActiveSocksProxyPort => _activeMode == WindowsProxyMode.Tun ? _xrayProxySocksPort : _dispatchSocksPort;
+    public WindowsProxyMode ActiveMode => _activeMode;
+    public bool IsTunActive => _activeMode == WindowsProxyMode.Tun && IsProcessAlive(_singBoxTunProcess);
+    public string ActiveEngineLabel => IsTunActive
+        ? "TUN • TCP+UDP"
+        : "System Proxy";
     public string CoreDirectory => _coreDir;
 
     public bool IsRunning
@@ -73,7 +92,10 @@ public sealed class SingBoxCoreManager : IDisposable
         {
             lock (_procLock)
             {
-                return IsProcessAlive(_xrayProcess) && _dispatcher.IsRunning;
+                if (!IsProcessAlive(_xrayProcess)) return false;
+                return _activeMode == WindowsProxyMode.Tun
+                    ? IsProcessAlive(_singBoxTunProcess)
+                    : _dispatcher.IsRunning;
             }
         }
     }
@@ -87,6 +109,60 @@ public sealed class SingBoxCoreManager : IDisposable
         _dispatcher = new SmartProxyDispatcher();
         _dispatcher.LogReceived += (msg, lvl) => LogReceived?.Invoke(msg, lvl);
         _dispatcher.ActivityChanged += () => SplitActivityChanged?.Invoke();
+    }
+
+    public static bool IsRunningAsAdministrator()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var principal = new WindowsPrincipal(identity);
+            return principal.IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryRestartAsAdministrator(out string? error)
+    {
+        error = null;
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+            {
+                error = "مسیر فایل اجرایی برنامه یافت نشد.";
+                return false;
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = AppContext.BaseDirectory
+            };
+            Process.Start(psi);
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            error = "درخواست دسترسی مدیر (UAC) توسط کاربر لغو شد.";
+            return false;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public bool IsTunBinaryAvailable()
+    {
+        return File.Exists(Path.Combine(_coreDir, "sing-box.exe")) &&
+               File.Exists(Path.Combine(_coreDir, "wintun.dll"));
     }
 
     public void CleanupStaleSystemProxyOnStartup()
@@ -107,29 +183,72 @@ public sealed class SingBoxCoreManager : IDisposable
     }
 
     /// <summary>
-    /// Hot-reloads per-application Split Tunneling rules on the live SmartProxyDispatcher
-    /// without restarting Xray or dropping existing VPN sessions.
+    /// Hot-reloads per-application Split Tunneling rules on SmartProxyDispatcher (System Proxy mode).
     /// </summary>
     public void UpdateSplitAppsLive(SplitTunnelMode splitMode, IEnumerable<string> splitProcesses)
     {
         _dispatcher.UpdateSplitRules(splitMode, splitProcesses);
     }
 
+    /// <summary>
+    /// Live-reloads sing-box Wintun split rules while keeping Xray-core running seamlessly.
+    /// </summary>
+    public async Task<(bool Ok, string? Error)> ReloadTunRulesLiveAsync(
+        bool bypassIran,
+        SplitTunnelMode splitMode,
+        IEnumerable<string> splitProcesses,
+        IEnumerable<string>? directDomains,
+        IEnumerable<string>? proxyDomains)
+    {
+        if (!IsTunActive || _activeNode == null) return (true, null);
+
+        var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
+        if (!File.Exists(singBoxExe)) return (false, "sing-box.exe missing");
+
+        _activeBypassIran = bypassIran;
+        _intentionalStop = true;
+        Process? oldTun;
+        lock (_procLock)
+        {
+            oldTun = _singBoxTunProcess;
+            _singBoxTunProcess = null;
+        }
+        KillProcessSafely(oldTun);
+        await Task.Delay(250);
+        _intentionalStop = false;
+
+        return await StartSingBoxTunAsync(
+            singBoxExe: singBoxExe,
+            node: _activeNode,
+            physicalDnsIp: _activePhysicalDnsIp,
+            resolvedServerIp: _activeResolvedServerIp,
+            bypassIran: bypassIran,
+            splitMode: splitMode,
+            splitProcesses: splitProcesses?.ToList() ?? new List<string>(),
+            directDomains: directDomains?.ToList() ?? new List<string>(),
+            proxyDomains: proxyDomains?.ToList() ?? new List<string>()
+        );
+    }
+
     public void UpdateSystemProxyBypassDomainsLive(IEnumerable<string>? directDomains)
     {
-        _systemProxy.UpdateBypassDomains(directDomains);
+        if (_activeMode == WindowsProxyMode.SystemProxy)
+        {
+            _systemProxy.UpdateBypassDomains(directDomains);
+        }
     }
 
     public List<SplitActivityEntry> GetRecentSplitActivity(int maxItems = 12) =>
         _dispatcher.GetRecentActivitySnapshot(maxItems);
 
-    public async Task<(bool Ok, string? Error)> StartAsync(
+    public async Task<(bool Ok, string? NoticeOrError)> StartAsync(
         ServerNode node,
         bool bypassIran,
         SplitTunnelMode splitMode,
         IEnumerable<string> splitProcesses,
         IEnumerable<string>? directDomains = null,
-        IEnumerable<string>? proxyDomains = null)
+        IEnumerable<string>? proxyDomains = null,
+        WindowsProxyMode preferredMode = WindowsProxyMode.Tun)
     {
         await StopAsync();
 
@@ -147,9 +266,24 @@ public sealed class SingBoxCoreManager : IDisposable
         }
 
         var xrayExe = Path.Combine(_coreDir, "xray.exe");
+        var singBoxExe = Path.Combine(_coreDir, "sing-box.exe");
         var directList = directDomains?.ToList() ?? new List<string>();
         var proxyList = proxyDomains?.ToList() ?? new List<string>();
         var procList = splitProcesses?.ToList() ?? new List<string>();
+
+        var wantsTun = preferredMode == WindowsProxyMode.Tun;
+        var isAdmin = IsRunningAsAdministrator();
+        var hasTunFiles = IsTunBinaryAvailable();
+        var canUseTun = wantsTun && isAdmin && hasTunFiles;
+        string? fallbackNotice = null;
+
+        if (wantsTun && !canUseTun)
+        {
+            fallbackNotice = !hasTunFiles
+                ? "فایل‌های تانل (sing-box/wintun) موجود نیست؛ اتصال با حالت System Proxy برقرار شد."
+                : "برای حالت تانل و ویس دیسکورد (UDP)، برنامه را با دسترسی Administrator اجرا کنید. فعلاً با System Proxy متصل شد.";
+            LogReceived?.Invoke(fallbackNotice, LogLevel.Warn);
+        }
 
         try
         {
@@ -157,8 +291,13 @@ public sealed class SingBoxCoreManager : IDisposable
 
             var physicalDnsIp = await Task.Run(DetectPhysicalDnsServerIp);
             var resolvedServerIp = await PreResolveServerIpv4Async(node.Host);
+            _activeNode = node;
+            _activePhysicalDnsIp = physicalDnsIp;
+            _activeResolvedServerIp = resolvedServerIp;
+            _activeBypassIran = bypassIran;
+
             LogReceived?.Invoke(
-                $"Xray v26 System Proxy starting -> Server={(resolvedServerIp ?? node.Host)}:{node.Port}, DNS={physicalDnsIp}, Split={splitMode} ({procList.Count} apps, {directList.Count} direct / {proxyList.Count} proxy domains)",
+                $"Glory Core starting ({(canUseTun ? "Isolated TUN TCP+UDP" : "System Proxy")}) -> Server={(resolvedServerIp ?? node.Host)}:{node.Port}, DNS={physicalDnsIp}, Split={splitMode} ({procList.Count} apps)",
                 LogLevel.Info
             );
 
@@ -193,7 +332,40 @@ public sealed class SingBoxCoreManager : IDisposable
                 return (false, xrayErr ?? "اجرای هسته Xray-core ناموفق بود.");
             }
 
-            // Start zero-admin PID-aware SmartProxyDispatcher in front of Xray's proxy/direct inbounds
+            if (canUseTun)
+            {
+                var (tunOk, tunErr) = await StartSingBoxTunAsync(
+                    singBoxExe: singBoxExe,
+                    node: node,
+                    physicalDnsIp: physicalDnsIp,
+                    resolvedServerIp: resolvedServerIp,
+                    bypassIran: bypassIran,
+                    splitMode: splitMode,
+                    splitProcesses: procList,
+                    directDomains: directList,
+                    proxyDomains: proxyList
+                );
+
+                if (tunOk)
+                {
+                    _activeMode = WindowsProxyMode.Tun;
+                    // Ensure Windows System Proxy is OFF in TUN mode so bypassed/unselected apps stay clean!
+                    _systemProxy.Disable();
+
+                    LogReceived?.Invoke(
+                        $"Connected via Isolated Wintun TUN (TCP+UDP) -> Xray SOCKS5 127.0.0.1:{_xrayProxySocksPort} -> {node.Remark} [{node.Protocol}]",
+                        LogLevel.Success
+                    );
+                    return (true, null);
+                }
+
+                // Graceful fallback to System Proxy if Wintun interface failed
+                LogReceived?.Invoke($"TUN startup failed ({tunErr}); falling back to System Proxy...", LogLevel.Warn);
+                fallbackNotice = $"حالت تانل راه‌اندازی نشد ({tunErr})؛ به‌صورت خودکار با System Proxy متصل شد.";
+            }
+
+            // System Proxy pipeline (zero-admin PID-aware SmartProxyDispatcher)
+            _activeMode = WindowsProxyMode.SystemProxy;
             _dispatcher.Start(
                 dispatchHttpPort: _dispatchHttpPort,
                 dispatchSocksPort: _dispatchSocksPort,
@@ -205,7 +377,6 @@ public sealed class SingBoxCoreManager : IDisposable
                 splitProcesses: procList
             );
 
-            // Point Windows System Proxy at SmartProxyDispatcher HTTP port + mirror custom direct domains
             if (!_systemProxy.Enable(_dispatchHttpPort, out var spErr, directList))
             {
                 await StopAsync();
@@ -216,12 +387,147 @@ public sealed class SingBoxCoreManager : IDisposable
                 $"Connected via Xray v26 System Proxy (HTTP=127.0.0.1:{_dispatchHttpPort}, SOCKS5=127.0.0.1:{_dispatchSocksPort}) -> {node.Remark} [{node.Protocol}]",
                 LogLevel.Success
             );
-            return (true, null);
+            return (true, fallbackNotice);
         }
         catch (Exception ex)
         {
             await StopAsync();
             LogReceived?.Invoke($"Start error: {ex.Message}", LogLevel.Error);
+            return (false, ex.Message);
+        }
+    }
+
+    private async Task<(bool Ok, string? Error)> StartSingBoxTunAsync(
+        string singBoxExe,
+        ServerNode node,
+        string physicalDnsIp,
+        string? resolvedServerIp,
+        bool bypassIran,
+        SplitTunnelMode splitMode,
+        List<string> splitProcesses,
+        List<string> directDomains,
+        List<string> proxyDomains)
+    {
+        var tunConfigPath = Path.Combine(_runtimeDir, "active_singbox_tun.json");
+        var tunJson = SingBoxTunConfigBuilder.BuildJson(
+            node: node,
+            xrayProxySocksPort: _xrayProxySocksPort,
+            physicalDnsIp: physicalDnsIp,
+            resolvedServerIp: resolvedServerIp,
+            bypassIran: bypassIran,
+            splitMode: splitMode,
+            splitProcesses: splitProcesses,
+            directDomains: directDomains,
+            proxyDomains: proxyDomains
+        );
+        await File.WriteAllTextAsync(tunConfigPath, tunJson, Utf8NoBom);
+
+        var (checkOk, checkErr) = await RunSingBoxConfigCheckAsync(singBoxExe, tunConfigPath);
+        if (!checkOk)
+        {
+            LogReceived?.Invoke($"sing-box TUN config check failed: {checkErr}", LogLevel.Error);
+            return (false, checkErr ?? "تنظیمات تانل نامعتبر است.");
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = singBoxExe,
+            Arguments = $"run -c \"{tunConfigPath}\"",
+            WorkingDirectory = _coreDir,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+        AttachProcessLogging(proc, "TUN");
+        proc.Exited += (_, _) => OnCoreProcessExited(proc);
+
+        if (!proc.Start())
+        {
+            proc.Dispose();
+            return (false, "اجرای هسته تانل sing-box ناموفق بود.");
+        }
+
+        lock (_procLock)
+        {
+            _singBoxTunProcess = proc;
+        }
+
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+
+        // Wait up to 3.5 seconds for Wintun adapter ("glory-tun") to initialize without crashing
+        for (var i = 0; i < 14; i++)
+        {
+            if (!IsProcessAlive(proc))
+            {
+                return (false, _lastCoreError ?? "هسته تانل بلافاصله بسته شد.");
+            }
+            if (IsGloryTunInterfaceUp())
+            {
+                return (true, null);
+            }
+            await Task.Delay(250);
+        }
+
+        if (!IsProcessAlive(proc))
+        {
+            return (false, _lastCoreError ?? "هسته تانل متوقف شد.");
+        }
+
+        return (true, null);
+    }
+
+    private static bool IsGloryTunInterfaceUp()
+    {
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up) continue;
+                if (nic.Name.Contains("glory-tun", StringComparison.OrdinalIgnoreCase) ||
+                    nic.Description.Contains("Wintun", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private async Task<(bool Ok, string? Error)> RunSingBoxConfigCheckAsync(string singBoxExe, string configPath)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = singBoxExe,
+                Arguments = $"check -c \"{configPath}\"",
+                WorkingDirectory = _coreDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            using var p = Process.Start(psi);
+            if (p == null) return (false, "Cannot launch sing-box.exe");
+
+            using var cts = new CancellationTokenSource(8000);
+            var stderrTask = p.StandardError.ReadToEndAsync(cts.Token);
+            var stdoutTask = p.StandardOutput.ReadToEndAsync(cts.Token);
+            await p.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
+
+            if (p.ExitCode == 0) return (true, null);
+            var combined = (stderr + "\n" + stdout).Trim();
+            return (false, string.IsNullOrWhiteSpace(combined) ? $"ExitCode {p.ExitCode}" : combined);
+        }
+        catch (Exception ex)
+        {
             return (false, ex.Message);
         }
     }
@@ -375,17 +681,20 @@ public sealed class SingBoxCoreManager : IDisposable
     private void OnCoreProcessExited(Process exitedProc)
     {
         if (_intentionalStop) return;
-        bool isActive;
+        bool isActiveXray;
+        bool isActiveTun;
         lock (_procLock)
         {
-            isActive = ReferenceEquals(exitedProc, _xrayProcess);
+            isActiveXray = ReferenceEquals(exitedProc, _xrayProcess);
+            isActiveTun = ReferenceEquals(exitedProc, _singBoxTunProcess);
         }
-        if (!isActive) return;
+        if (!isActiveXray && !isActiveTun) return;
 
         StopSyncInternal();
         int exitCode = -1;
         try { exitCode = exitedProc.ExitCode; } catch { }
-        CoreExited?.Invoke(exitCode == 0 ? null : $"هسته Xray-core با کد {exitCode} متوقف شد.");
+        var label = isActiveTun ? "هسته تانل (TUN)" : "هسته Xray-core";
+        CoreExited?.Invoke(exitCode == 0 ? null : $"{label} با کد {exitCode} متوقف شد.");
     }
 
     public Task StopAsync() => Task.Run(StopSyncInternal);
@@ -398,13 +707,18 @@ public sealed class SingBoxCoreManager : IDisposable
         _systemProxy.Disable();
         _dispatcher.Stop();
 
+        Process? tunToKill;
         Process? xrayToKill;
         lock (_procLock)
         {
+            tunToKill = _singBoxTunProcess;
+            _singBoxTunProcess = null;
             xrayToKill = _xrayProcess;
             _xrayProcess = null;
         }
 
+        // Always terminate sing-box TUN first so Windows restores routing table cleanly before Xray stops
+        KillProcessSafely(tunToKill);
         KillProcessSafely(xrayToKill);
 
         _lastObservedProxyUpload = -1;
@@ -441,7 +755,7 @@ public sealed class SingBoxCoreManager : IDisposable
     public async Task<(int DelayMs, string? Error)> TestRealTunnelDelayAsync(CancellationToken ct = default)
     {
         if (!IsRunning) return (-1, "Core is not running");
-        return await ProbeProxyEndpointsAsync(_dispatchHttpPort, _dispatchSocksPort, ct).ConfigureAwait(false);
+        return await ProbeProxyEndpointsAsync(ActiveHttpProxyPort, ActiveSocksProxyPort, ct).ConfigureAwait(false);
     }
 
     private async Task<(int DelayMs, string? Error)> ProbeProxyEndpointsAsync(int httpPort, int socksPort, CancellationToken ct)
@@ -723,20 +1037,23 @@ public sealed class SingBoxCoreManager : IDisposable
         try
         {
             var myCoreDir = Path.GetFullPath(_coreDir);
-            foreach (var p in Process.GetProcessesByName("xray"))
+            foreach (var procName in new[] { "sing-box", "xray" })
             {
-                try
+                foreach (var p in Process.GetProcessesByName(procName))
                 {
-                    var path = p.MainModule?.FileName;
-                    if (!string.IsNullOrWhiteSpace(path) &&
-                        Path.GetFullPath(path).StartsWith(myCoreDir, StringComparison.OrdinalIgnoreCase))
+                    try
                     {
-                        p.Kill(entireProcessTree: true);
-                        p.WaitForExit(1500);
+                        var path = p.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(path) &&
+                            Path.GetFullPath(path).StartsWith(myCoreDir, StringComparison.OrdinalIgnoreCase))
+                        {
+                            p.Kill(entireProcessTree: true);
+                            p.WaitForExit(1500);
+                        }
                     }
+                    catch { }
+                    finally { p.Dispose(); }
                 }
-                catch { }
-                finally { p.Dispose(); }
             }
         }
         catch { }

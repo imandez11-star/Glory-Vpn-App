@@ -398,6 +398,15 @@ object GloryIcons {
             }
         }
     }
+
+    val ChevronRight: ImageVector by lazy {
+        icon("ChevronRight") {
+            path(stroke = strokeFill, strokeLineWidth = 2.2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f)
+            }
+        }
+    }
 }
+
 
 

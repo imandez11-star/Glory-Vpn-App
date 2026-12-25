@@ -28,6 +28,7 @@
         <feMergeNode in="SourceGraphic"/>
       </feMerge>
     </filter>
+    <clipPath id="mobFlagClip"><rect x="0" y="0" width="26" height="18" rx="4.5"/></clipPath>
   </defs>
 
   <!-- Stage Backdrop -->
@@ -35,9 +36,8 @@
   <rect x="8" y="8" width="944" height="564" rx="24" fill="url(#stageCyan)"/>
   <rect x="8" y="8" width="944" height="564" rx="24" fill="url(#stageIndigo)"/>
 
-  <!-- ==================== PHONE 1: HOME DASHBOARD ==================== -->
+  <!-- ==================== PHONE 1: CLEAN HOME DASHBOARD ==================== -->
   <g transform="translate(150, 32)">
-    <!-- Device Shell -->
     <rect x="0" y="0" width="290" height="516" rx="34" fill="#070D1B" stroke="#2B3F66" stroke-width="2.2"/>
     <rect x="108" y="14" width="74" height="10" rx="5" fill="#111C33"/>
 
@@ -47,92 +47,142 @@
     <text x="242" y="54" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">FA</text>
 
     <!-- Subscription Pill Card -->
-    <rect x="20" y="74" width="250" height="72" rx="16" fill="#0E182E" stroke="#1E2F50"/>
+    <rect x="20" y="74" width="250" height="68" rx="16" fill="#0E182E" stroke="#1E2F50"/>
     <text x="34" y="96" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Pro Plan • 28 Days Left</text>
-    <text x="34" y="114" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">31.4 GB / 100 GB Used</text>
-    <rect x="34" y="124" width="222" height="6" rx="3" fill="#182745"/>
-    <rect x="34" y="124" width="74" height="6" rx="3" fill="url(#androidAccent)"/>
+    <text x="34" y="113" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">31.4 GB / 100 GB Used</text>
+    <rect x="34" y="123" width="222" height="6" rx="3" fill="#182745"/>
+    <rect x="34" y="123" width="74" height="6" rx="3" fill="url(#androidAccent)"/>
 
     <!-- Connect Orb -->
-    <circle cx="145" cy="238" r="68" fill="#10B981" fill-opacity="0.09"/>
-    <circle cx="145" cy="238" r="56" fill="none" stroke="url(#androidAccent)" stroke-width="2.2" stroke-opacity="0.6"/>
-    <circle cx="145" cy="238" r="46" fill="url(#androidOrb)" filter="url(#glowMob)"/>
-    <path d="M145 220 V236" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
-    <path d="M133 227 A16 16 0 1 0 157 227" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+    <circle cx="145" cy="232" r="66" fill="#10B981" fill-opacity="0.09"/>
+    <circle cx="145" cy="232" r="54" fill="none" stroke="url(#androidAccent)" stroke-width="2.2" stroke-opacity="0.6"/>
+    <circle cx="145" cy="232" r="44" fill="url(#androidOrb)" filter="url(#glowMob)"/>
+    <path d="M145 214 V230" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+    <path d="M133 221 A16 16 0 1 0 157 221" fill="none" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
 
-    <text x="145" y="324" text-anchor="middle" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="800">Connected</text>
-    <text x="145" y="343" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">00:48:12  •  Real Ping 64 ms</text>
+    <text x="145" y="316" text-anchor="middle" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="16" font-weight="800">Connected</text>
+    <text x="145" y="334" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600">00:48:12  •  Real Ping 64 ms</text>
 
-    <!-- Quick Bypass Iran Toggle Card -->
-    <rect x="20" y="362" width="250" height="54" rx="15" fill="#0E182E" stroke="#1E2F50"/>
-    <text x="36" y="386" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Bypass Iranian Sites</text>
-    <text x="36" y="403" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">Direct local banking &amp; apps</text>
-    <rect x="218" y="378" width="38" height="22" rx="11" fill="#10B981"/>
-    <circle cx="245" cy="389" r="8" fill="#FFFFFF"/>
+    <!-- Single Active Server Selector Card (Vector Flag strictly on LEFT) -->
+    <g transform="translate(20, 354)">
+      <rect x="0" y="0" width="250" height="68" rx="16" fill="#122241" stroke="#22D3EE" stroke-width="1.3"/>
+      <g transform="translate(12, 25)" clip-path="url(#mobFlagClip)">
+        <rect x="0" y="0" width="26" height="6" fill="#111827"/>
+        <rect x="0" y="6" width="26" height="6" fill="#DC2626"/>
+        <rect x="0" y="12" width="26" height="6" fill="#FACC15"/>
+      </g>
+      <text x="48" y="29" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800">Germany #1</text>
+      <text x="48" y="47" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">⚡ Best • Tap to change</text>
+      <rect x="178" y="23" width="46" height="22" rx="7" fill="#10B981" fill-opacity="0.2"/>
+      <text x="201" y="38" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">64 ms</text>
+      <path d="M233 29 L238 34 L233 39" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
 
-    <!-- Smart Best Server Card -->
-    <rect x="20" y="428" width="250" height="62" rx="15" fill="#122241" stroke="#22D3EE" stroke-opacity="0.6"/>
-    <text x="36" y="454" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700">⚡ Smart Best Server</text>
-    <text x="36" y="473" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11">Germany | DE • Auto-Selected</text>
-    <rect x="206" y="447" width="50" height="22" rx="8" fill="#10B981" fill-opacity="0.2"/>
-    <text x="231" y="462" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">64 ms</text>
+    <!-- Quick Bypass Iran & Split Tunnel Row -->
+    <g transform="translate(20, 434)">
+      <rect x="0" y="0" width="120" height="54" rx="14" fill="#0E182E" stroke="#10B981" stroke-opacity="0.45"/>
+      <text x="12" y="24" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">Bypass Iran</text>
+      <text x="12" y="41" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10" font-weight="600">Active</text>
+
+      <rect x="130" y="0" width="120" height="54" rx="14" fill="#0E182E" stroke="#6366F1" stroke-opacity="0.45"/>
+      <text x="142" y="24" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">Split Tunnel</text>
+      <text x="142" y="41" fill="#A5B4FC" font-family="Segoe UI, Inter, sans-serif" font-size="10" font-weight="600">3 Apps</text>
+    </g>
   </g>
 
-  <!-- ==================== PHONE 2: SERVERS & SPLIT TUNNELING ==================== -->
+  <!-- ==================== PHONE 2: FULL SERVER PICKER ==================== -->
   <g transform="translate(520, 32)">
-    <!-- Device Shell -->
     <rect x="0" y="0" width="290" height="516" rx="34" fill="#070D1B" stroke="#2B3F66" stroke-width="2.2"/>
     <rect x="108" y="14" width="74" height="10" rx="5" fill="#111C33"/>
 
-    <!-- Header -->
-    <text x="24" y="54" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="15.5" font-weight="800">Servers &amp; Routing</text>
-    <rect x="196" y="38" width="70" height="24" rx="8" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-opacity="0.45"/>
-    <text x="231" y="54" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">⚡ Ping</text>
+    <!-- Top Bar -->
+    <path d="M32 45 L26 50 L32 55" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round"/>
+    <text x="44" y="54" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="15.5" font-weight="800">Locations</text>
+    <rect x="196" y="38" width="74" height="24" rx="8" fill="#22D3EE" fill-opacity="0.16" stroke="#22D3EE" stroke-opacity="0.45"/>
+    <text x="233" y="54" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">⚡ Ping All</text>
 
-    <!-- Server List Cards -->
-    <g transform="translate(20, 76)">
-      <rect x="0" y="0" width="250" height="56" rx="14" fill="#122241" stroke="#22D3EE" stroke-width="1.2"/>
-      <text x="14" y="25" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="13">★</text>
-      <text x="32" y="25" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Germany | DE #1</text>
-      <text x="32" y="42" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • XHTTP</text>
-      <text x="236" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">64 ms</text>
+    <!-- Search Bar -->
+    <rect x="20" y="72" width="250" height="34" rx="11" fill="#0E182E" stroke="#1E2F50"/>
+    <text x="34" y="93" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="11.5">Search server or country...</text>
+
+    <!-- Auto Best Server -->
+    <g transform="translate(20, 116)">
+      <rect x="0" y="0" width="250" height="48" rx="13" fill="#10213D" stroke="#22D3EE" stroke-opacity="0.5"/>
+      <text x="14" y="29" fill="#22D3EE" font-family="Segoe UI, sans-serif" font-size="13" font-weight="800">⚡</text>
+      <text x="36" y="23" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700">Auto Best Server</text>
+      <text x="36" y="38" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10">Lowest latency node</text>
+      <rect x="202" y="14" width="36" height="20" rx="7" fill="#22D3EE" fill-opacity="0.22"/>
+      <text x="220" y="28" text-anchor="middle" fill="#22D3EE" font-family="Segoe UI, Inter, sans-serif" font-size="9.5" font-weight="800">ON</text>
     </g>
 
-    <g transform="translate(20, 142)">
-      <rect x="0" y="0" width="250" height="56" rx="14" fill="#0E182E" stroke="#1E2F50"/>
-      <text x="14" y="25" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="13">★</text>
-      <text x="32" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Finland | FI #2</text>
-      <text x="32" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">VLESS • REALITY</text>
-      <text x="236" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">72 ms</text>
+    <!-- Server 1: Germany -->
+    <g transform="translate(20, 174)">
+      <rect x="0" y="0" width="250" height="58" rx="14" fill="#122241" stroke="#22D3EE" stroke-width="1.2"/>
+      <g transform="translate(12, 20)" clip-path="url(#mobFlagClip)">
+        <rect x="0" y="0" width="26" height="6" fill="#111827"/>
+        <rect x="0" y="6" width="26" height="6" fill="#DC2626"/>
+        <rect x="0" y="12" width="26" height="6" fill="#FACC15"/>
+      </g>
+      <text x="48" y="25" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Germany #1</text>
+      <text x="48" y="42" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="10">VLESS • XHTTP</text>
+      <text x="214" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">64 ms</text>
+      <text x="234" y="34" text-anchor="middle" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="14">★</text>
     </g>
 
-    <g transform="translate(20, 208)">
-      <rect x="0" y="0" width="250" height="56" rx="14" fill="#0E182E" stroke="#1E2F50"/>
-      <text x="14" y="25" fill="#475569" font-family="Segoe UI, sans-serif" font-size="13">☆</text>
-      <text x="32" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Netherlands | NL</text>
-      <text x="32" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10.5">TROJAN • TLS</text>
-      <text x="236" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">85 ms</text>
+    <!-- Server 2: Finland -->
+    <g transform="translate(20, 240)">
+      <rect x="0" y="0" width="250" height="58" rx="14" fill="#0E182E" stroke="#1E2F50"/>
+      <g transform="translate(12, 20)" clip-path="url(#mobFlagClip)">
+        <rect x="0" y="0" width="26" height="18" fill="#F8FAFC"/>
+        <rect x="6.5" y="0" width="4.5" height="18" fill="#1D4ED8"/>
+        <rect x="0" y="7" width="26" height="4.5" fill="#1D4ED8"/>
+      </g>
+      <text x="48" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Finland #2</text>
+      <text x="48" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10">VLESS • REALITY</text>
+      <text x="214" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">72 ms</text>
+      <text x="234" y="34" text-anchor="middle" fill="#FBBF24" font-family="Segoe UI, sans-serif" font-size="14">★</text>
     </g>
 
-    <!-- Split Tunneling Section -->
-    <text x="24" y="298" fill="#94A3B8" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="700">PER-APP SPLIT TUNNELING</text>
+    <!-- Server 3: Netherlands -->
+    <g transform="translate(20, 306)">
+      <rect x="0" y="0" width="250" height="58" rx="14" fill="#0E182E" stroke="#1E2F50"/>
+      <g transform="translate(12, 20)" clip-path="url(#mobFlagClip)">
+        <rect x="0" y="0" width="26" height="6" fill="#DC2626"/>
+        <rect x="0" y="6" width="26" height="6" fill="#F8FAFC"/>
+        <rect x="0" y="12" width="26" height="6" fill="#2563EB"/>
+      </g>
+      <text x="48" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Netherlands</text>
+      <text x="48" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10">TROJAN • TLS</text>
+      <text x="214" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">85 ms</text>
+      <text x="234" y="34" text-anchor="middle" fill="#475569" font-family="Segoe UI, sans-serif" font-size="14">☆</text>
+    </g>
 
-    <rect x="20" y="310" width="250" height="180" rx="16" fill="#0E182E" stroke="#1E2F50"/>
-    <text x="36" y="338" fill="#F8FAFC" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700">Bypass Selected Apps</text>
-    <rect x="218" y="324" width="38" height="20" rx="10" fill="#22D3EE"/>
-    <circle cx="246" cy="334" r="7.5" fill="#FFFFFF"/>
+    <!-- Server 4: Sweden -->
+    <g transform="translate(20, 372)">
+      <rect x="0" y="0" width="250" height="58" rx="14" fill="#0E182E" stroke="#1E2F50"/>
+      <g transform="translate(12, 20)" clip-path="url(#mobFlagClip)">
+        <rect x="0" y="0" width="26" height="18" fill="#1D4ED8"/>
+        <rect x="6.5" y="0" width="4" height="18" fill="#FACC15"/>
+        <rect x="0" y="7" width="26" height="4" fill="#FACC15"/>
+      </g>
+      <text x="48" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">Sweden</text>
+      <text x="48" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10">VLESS • GRPC</text>
+      <text x="214" y="33" text-anchor="end" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">92 ms</text>
+      <text x="234" y="34" text-anchor="middle" fill="#475569" font-family="Segoe UI, sans-serif" font-size="14">☆</text>
+    </g>
 
-    <line x1="36" y1="358" x2="254" y2="358" stroke="#1B2B48" stroke-width="1"/>
-    <text x="36" y="382" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12">Mobile Banking</text>
-    <rect x="204" y="368" width="50" height="20" rx="6" fill="#10B981" fill-opacity="0.18"/>
-    <text x="229" y="382" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">Direct</text>
-
-    <text x="36" y="418" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12">Snapp / Digikala</text>
-    <rect x="204" y="404" width="50" height="20" rx="6" fill="#10B981" fill-opacity="0.18"/>
-    <text x="229" y="418" text-anchor="middle" fill="#34D399" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">Direct</text>
-
-    <text x="36" y="454" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12">Telegram &amp; Browsers</text>
-    <rect x="204" y="440" width="50" height="20" rx="6" fill="#6366F1" fill-opacity="0.24"/>
-    <text x="229" y="454" text-anchor="middle" fill="#A5B4FC" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700">VPN</text>
+    <!-- Server 5: France -->
+    <g transform="translate(20, 438)">
+      <rect x="0" y="0" width="250" height="58" rx="14" fill="#0E182E" stroke="#1E2F50"/>
+      <g transform="translate(12, 20)" clip-path="url(#mobFlagClip)">
+        <rect x="0" y="0" width="8.6" height="18" fill="#2563EB"/>
+        <rect x="8.6" y="0" width="8.8" height="18" fill="#F8FAFC"/>
+        <rect x="17.4" y="0" width="8.6" height="18" fill="#DC2626"/>
+      </g>
+      <text x="48" y="25" fill="#E2E8F0" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600">France</text>
+      <text x="48" y="42" fill="#64748B" font-family="Segoe UI, Inter, sans-serif" font-size="10">VMESS • WS</text>
+      <text x="214" y="33" text-anchor="end" fill="#FBBF24" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="700">106 ms</text>
+      <text x="234" y="34" text-anchor="middle" fill="#475569" font-family="Segoe UI, sans-serif" font-size="14">☆</text>
+    </g>
   </g>
 </svg>

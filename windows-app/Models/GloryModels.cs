@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
+using System.Windows.Media;
+using GloryVpn.Windows.Services;
 
 namespace GloryVpn.Windows.Models;
 
@@ -215,6 +217,15 @@ public class ServerNode : INotifyPropertyChanged
     }
 
     [JsonIgnore]
+    public string CountryCode => CountryFlagHelper.DetectCountryCode(Remark);
+
+    [JsonIgnore]
+    public string CleanDisplayName => CountryFlagHelper.StripLeadingFlagEmoji(Remark);
+
+    [JsonIgnore]
+    public DrawingImage FlagImage => CountryFlagHelper.GetFlagImage(CountryCode);
+
+    [JsonIgnore]
     public string Subtitle => $"{Protocol} • {Network} • {Security}";
 
     [JsonIgnore]
@@ -322,7 +333,7 @@ public class PersistedState
     public bool IsDark { get; set; } = true;
     public bool AutoBestServer { get; set; } = true;
     public bool BypassIran { get; set; } = true;
-    public WindowsProxyMode ProxyMode { get; set; } = WindowsProxyMode.SystemProxy;
+    public WindowsProxyMode ProxyMode { get; set; } = WindowsProxyMode.Tun;
     public bool LaunchOnStartup { get; set; } = false;
     public SplitTunnelMode SplitMode { get; set; } = SplitTunnelMode.Off;
     public bool DiscordVoiceBoost { get; set; } = false;

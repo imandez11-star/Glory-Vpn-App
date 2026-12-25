@@ -7,8 +7,10 @@ namespace GloryVpn.Windows.Services;
 
 /// <summary>
 /// Headless self-verifier invoked during CI (`GloryVPN.exe --verify-core-configs [reportPath]`)
-/// to prove that EVERY generated Xray-core v26 protocol config (including dual proxy/direct
-/// split-tunnel inbounds + custom domain/IP routing rules) passes `xray.exe run -test` before packaging.
+/// to prove that:
+///  1. Every generated Xray-core v26 protocol config passes `xray.exe run -test`.
+///  2. Every generated sing-box v1.11+ Isolated TUN config (Off, ProxySelected-Discord, BypassSelected)
+///     passes `sing-box.exe check -c` before packaging!
 /// </summary>
 public static class CoreSelfVerifier
 {
@@ -19,11 +21,18 @@ public static class CoreSelfVerifier
         var sb = new StringBuilder();
         var coreDir = Path.Combine(AppContext.BaseDirectory, "core");
         var xrayExe = Path.Combine(coreDir, "xray.exe");
+        var singBoxExe = Path.Combine(coreDir, "sing-box.exe");
 
         sb.AppendLine($"[GloryCoreVerify] CoreDir={coreDir}");
         if (!File.Exists(xrayExe))
         {
             sb.AppendLine("[FAIL] xray.exe missing");
+            WriteReport(reportPath, sb.ToString());
+            return 1;
+        }
+        if (!File.Exists(singBoxExe))
+        {
+            sb.AppendLine("[FAIL] sing-box.exe missing");
             WriteReport(reportPath, sb.ToString());
             return 1;
         }
@@ -41,7 +50,7 @@ public static class CoreSelfVerifier
             {
                 ("VLESS-WS-TLS", "vless://11111111-2222-3333-4444-555555555555@fi.example.com:443?encryption=none&security=tls&sni=fi.example.com&fp=chrome&type=ws&host=fi.example.com&path=%2Fws%3Fed%3D2048#Finland"),
                 ("VLESS-XHTTP-TLS", "vless://11111111-2222-3333-4444-555555555555@de.example.com:443?encryption=none&security=tls&sni=de.example.com&fp=chrome&type=xhttp&host=de.example.com&path=%2Fxhttp&mode=auto#Germany"),
-                ("VLESS-XHTTP-EXTRA", "vless://11111111-2222-3333-4444-555555555555@de2.example.com:443?encryption=none&security=tls&sni=de2.example.com&fp=chrome&type=xhttp&host=de2.example.com&path=%2Fxhttp&mode=packet-up&extra=%7B%22xPaddingBytes%22%3A%22100-1000%22%7D#GermanyExtra"),
+                ("VLESS-XHTTP-EXTRA", "vless://11111111-2222-3333-4444-555555555555@de2.example.com:443?encryption=none&security=tls&sni=de.example.com&fp=chrome&type=xhttp&host=de.example.com&path=%2Fxhttp&mode=packet-up&extra=%7B%22xPaddingBytes%22%3A%22100-1000%22%7D#GermanyExtra"),
                 ("VLESS-REALITY-VISION", "vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.cloudflare.com&fp=chrome&pbk=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY&sid=0123456789abcdef&spx=%2F&type=tcp#Reality"),
                 ("VLESS-GRPC-TLS", "vless://11111111-2222-3333-4444-555555555555@grpc.example.com:443?encryption=none&security=tls&sni=grpc.example.com&fp=chrome&type=grpc&serviceName=tun&mode=gun#gRPC"),
                 ("VLESS-HTTPUPGRADE-TLS", "vless://11111111-2222-3333-4444-555555555555@hu.example.com:443?encryption=none&security=tls&sni=hu.example.com&type=httpupgrade&host=hu.example.com&path=%2Fhu#HttpUpgrade"),
@@ -52,6 +61,7 @@ public static class CoreSelfVerifier
 
             var sampleDirectDomains = new[] { "digikala.com", "bankmellat.ir", "198.51.100.0/24" };
             var sampleProxyDomains = new[] { "openai.com", "chatgpt.com", "youtube.com" };
+            ServerNode? sampleNode = null;
 
             foreach (var (name, uri) in testCases)
             {
@@ -62,6 +72,7 @@ public static class CoreSelfVerifier
                     failures++;
                     continue;
                 }
+                sampleNode ??= node;
 
                 var cfgJson = XrayConfigBuilder.BuildJson(
                     node: node,
@@ -84,12 +95,51 @@ public static class CoreSelfVerifier
                 var (ok, outText) = RunProcess(xrayExe, $"run -test -c \"{cfgPath}\"", coreDir);
                 if (ok)
                 {
-                    sb.AppendLine($"[PASS] Xray {name} (Dual-Inbound + Split Rules)");
+                    sb.AppendLine($"[PASS] Xray {name} (TCP+UDP + Split Rules)");
                 }
                 else
                 {
                     sb.AppendLine($"[FAIL] Xray {name}: {outText}");
                     failures++;
+                }
+            }
+
+            // Validate sing-box Isolated TUN configs for all 3 Split Tunnel modes
+            if (sampleNode != null)
+            {
+                var tunCases = new (string Name, SplitTunnelMode Mode, string[] Apps)[]
+                {
+                    ("TUN-Full-Off", SplitTunnelMode.Off, Array.Empty<string>()),
+                    ("TUN-ProxySelected-Discord", SplitTunnelMode.ProxySelected, new[] { "Discord.exe", "Telegram.exe" }),
+                    ("TUN-BypassSelected", SplitTunnelMode.BypassSelected, new[] { "chrome.exe", "steam.exe" })
+                };
+
+                foreach (var (name, mode, apps) in tunCases)
+                {
+                    var tunJson = SingBoxTunConfigBuilder.BuildJson(
+                        node: sampleNode,
+                        xrayProxySocksPort: 10818,
+                        physicalDnsIp: "223.5.5.5",
+                        resolvedServerIp: "198.51.100.10",
+                        bypassIran: true,
+                        splitMode: mode,
+                        splitProcesses: apps,
+                        directDomains: sampleDirectDomains,
+                        proxyDomains: sampleProxyDomains
+                    );
+                    var tunPath = Path.Combine(tempDir, $"{name}.json");
+                    File.WriteAllText(tunPath, tunJson, Utf8NoBom);
+
+                    var (ok, outText) = RunProcess(singBoxExe, $"check -c \"{tunPath}\"", coreDir);
+                    if (ok)
+                    {
+                        sb.AppendLine($"[PASS] sing-box {name}");
+                    }
+                    else
+                    {
+                        sb.AppendLine($"[FAIL] sing-box {name}: {outText}");
+                        failures++;
+                    }
                 }
             }
         }
@@ -104,7 +154,7 @@ public static class CoreSelfVerifier
         }
 
         sb.AppendLine(failures == 0
-            ? "[GloryCoreVerify] ALL XRAY v26 CONFIGS PASSED!"
+            ? "[GloryCoreVerify] ALL XRAY v26 & SING-BOX TUN CONFIGS PASSED!"
             : $"[GloryCoreVerify] FAILED ({failures} error(s))");
 
         WriteReport(reportPath, sb.ToString());
