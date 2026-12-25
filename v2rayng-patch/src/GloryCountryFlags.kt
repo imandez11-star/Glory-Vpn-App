@@ -315,18 +315,24 @@ private fun DrawScope.drawFlag(iso: String) {
     }
 }
 
-private fun DrawScope.hStripes(vararg colors: Color) {
-    val sh = size.height / colors.size
-    colors.forEachIndexed { idx, c ->
-        drawRect(c, Offset(0f, idx * sh), Size(size.width, sh + 0.5f))
-    }
+private fun DrawScope.hStripes(c1: Color, c2: Color) {
+    val sh = size.height / 2f
+    drawRect(c1, Offset(0f, 0f), Size(size.width, sh + 0.5f))
+    drawRect(c2, Offset(0f, sh), Size(size.width, sh + 0.5f))
 }
 
-private fun DrawScope.vStripes(vararg colors: Color) {
-    val sw = size.width / colors.size
-    colors.forEachIndexed { idx, c ->
-        drawRect(c, Offset(idx * sw, 0f), Size(sw + 0.5f, size.height))
-    }
+private fun DrawScope.hStripes(c1: Color, c2: Color, c3: Color) {
+    val sh = size.height / 3f
+    drawRect(c1, Offset(0f, 0f), Size(size.width, sh + 0.5f))
+    drawRect(c2, Offset(0f, sh), Size(size.width, sh + 0.5f))
+    drawRect(c3, Offset(0f, sh * 2f), Size(size.width, sh + 0.5f))
+}
+
+private fun DrawScope.vStripes(c1: Color, c2: Color, c3: Color) {
+    val sw = size.width / 3f
+    drawRect(c1, Offset(0f, 0f), Size(sw + 0.5f, size.height))
+    drawRect(c2, Offset(sw, 0f), Size(sw + 0.5f, size.height))
+    drawRect(c3, Offset(sw * 2f, 0f), Size(sw + 0.5f, size.height))
 }
 
 private fun DrawScope.nordicCross(bg: Color, cross: Color) {
