@@ -290,6 +290,13 @@ jobs:
             K_ALIAS="androiddebugkey"
             K_PASS="android"
             SIGNING_SOURCE="Repository persistent keystore (debug.keystore.base64)"
+          elif [ -s "$GITHUB_WORKSPACE/v2rayng-patch/glory_sideload_cert.b64" ]; then
+            echo "KEYSTORE_BASE64 secret not set; using persistent Glory sideload certificate (v2rayng-patch/glory_sideload_cert.b64) for seamless in-place APK upgrades..."
+            tr -d '\r\n' < "$GITHUB_WORKSPACE/v2rayng-patch/glory_sideload_cert.b64" | base64 -d > "$KEYSTORE_PATH"
+            KS_PASS="android"
+            K_ALIAS="androiddebugkey"
+            K_PASS="android"
+            SIGNING_SOURCE="Repository persistent certificate (v2rayng-patch/glory_sideload_cert.b64)"
           else
             echo "::error::PERMANENT SIGNING KEY MISSING! Refusing to generate a random ephemeral keystore because random keys break Android in-place APK updates. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Repo Settings -> Secrets and variables -> Actions."
             exit 1
