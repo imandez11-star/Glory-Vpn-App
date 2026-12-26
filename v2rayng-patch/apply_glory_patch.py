@@ -274,10 +274,31 @@ def patch_gradle(app_dir: Path, version_code: int | None = None, version_name: s
     text = target.read_text(encoding="utf-8")
     text = re.sub(r'applicationId\s*=\s*"com\.v2ray\.ang"', 'applicationId = "com.gloryvpn.client"', text)
     text = re.sub(r'applicationId\s+"com\.v2ray\.ang"', 'applicationId "com.gloryvpn.client"', text)
+    if '"com.gloryvpn.client"' not in text:
+        raise RuntimeError(f"Failed to patch applicationId to com.gloryvpn.client in {target}")
 
     if version_code is not None and version_code > 0:
-        text = re.sub(r"(\bversionCode\s*=\s*)\d+", rf"\g<1>{version_code}", text, count=1)
-        text = re.sub(r"(\bversionCode\s+)\d+", rf"\g<1>{version_code}", text, count=1)
+        vc_count = 0
+        text, n1 = re.subn(r"(\bversionCode\s*=\s*)\d+", rf"\g<1>{version_code}", text, count=1)
+        vc_count += n1
+        if vc_count == 0:
+            text, n2 = re.subn(r"(\bversionCode\s+)\d+", rf"\g<1>{version_code}", text, count=1)
+            vc_count += n2
+        if vc_count == 0:
+            raise RuntimeError(f"Failed to patch defaultConfig versionCode in {target}")
+
+        # Normalize any ABI split versionCodeOverride so arm64-v8a, armeabi-v7a, and universal
+        # all share the exact same monotonic versionCode (prevents downgrade errors when switching variants)
+        text = re.sub(
+            r"(\bversionCodeOverride\s*=\s*)[^\r\n]+",
+            rf"\g<1>{version_code}",
+            text,
+        )
+        text = re.sub(
+            r"(\.versionCode\.set\()[^)\r\n]+(\))",
+            rf"\g<1>{version_code}\2",
+            text,
+        )
 
     if version_name:
         safe_name = version_name.replace('"', "").strip()
@@ -291,7 +312,8 @@ def patch_gradle(app_dir: Path, version_code: int | None = None, version_name: s
     target.write_text(text, encoding="utf-8")
     print(
         f"[GloryPatch] Patched {target.name} "
-        f"(applicationId=com.gloryvpn.client, versionCode={version_code}, versionName={version_name}; preserved ABI splits)"
+        f"(applicationId=com.gloryvpn.client, versionCode={version_code}, versionName={version_name}; "
+        f"normalized ABI versionCodeOverride for seamless in-place updates)"
     )
 
 

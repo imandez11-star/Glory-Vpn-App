@@ -156,6 +156,7 @@ object GlorySessionPrefs {
     private const val KEY_DARK_MODE = "dark_mode"
     private const val KEY_AUTO_BEST = "auto_best_server"
     private const val KEY_BYPASS_IRAN = "bypass_iran"
+    private const val KEY_AD_BLOCK = "ad_block_enabled"
     private const val KEY_PINNED_SERVERS = "pinned_server_keys"
     private const val KEY_SEEN_ANNOUNCEMENTS = "seen_announcement_ids"
     private const val KEY_MAX_DEVICES = "max_devices"
@@ -337,6 +338,17 @@ object GlorySessionPrefs {
             .apply()
     }
 
+    fun isAdBlockEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AD_BLOCK, true)
+    }
+
+    fun setAdBlockEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AD_BLOCK, enabled)
+            .apply()
+    }
+
     fun getPinnedServerKeys(context: Context): Set<String> {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getStringSet(KEY_PINNED_SERVERS, emptySet())
@@ -414,6 +426,7 @@ object GlorySessionPrefs {
         val dark = isDarkMode(context)
         val autoBest = isAutoBestServer(context)
         val bypassIran = isBypassIran(context)
+        val adBlock = isAdBlockEnabled(context)
         val deviceId = getOrCreateDeviceId(context)
         val seenIds = getSeenAnnouncementIds(context)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
@@ -422,6 +435,7 @@ object GlorySessionPrefs {
             .putBoolean(KEY_DARK_MODE, dark)
             .putBoolean(KEY_AUTO_BEST, autoBest)
             .putBoolean(KEY_BYPASS_IRAN, bypassIran)
+            .putBoolean(KEY_AD_BLOCK, adBlock)
             .putString(KEY_DEVICE_ID, deviceId)
             .putStringSet(KEY_SEEN_ANNOUNCEMENTS, seenIds)
             .apply()

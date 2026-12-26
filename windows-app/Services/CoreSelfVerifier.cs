@@ -87,7 +87,8 @@ public static class CoreSelfVerifier
                     directSocksPort: 10828,
                     directHttpPort: 10829,
                     directDomains: sampleDirectDomains,
-                    proxyDomains: sampleProxyDomains
+                    proxyDomains: sampleProxyDomains,
+                    adBlockEnabled: true
                 );
                 var cfgPath = Path.Combine(tempDir, $"{name}.json");
                 File.WriteAllText(cfgPath, cfgJson, Utf8NoBom);
@@ -110,8 +111,8 @@ public static class CoreSelfVerifier
                 var tunCases = new (string Name, SplitTunnelMode Mode, string[] Apps)[]
                 {
                     ("TUN-Full-Off", SplitTunnelMode.Off, Array.Empty<string>()),
-                    ("TUN-ProxySelected-Discord", SplitTunnelMode.ProxySelected, new[] { "Discord.exe", "Telegram.exe" }),
-                    ("TUN-BypassSelected", SplitTunnelMode.BypassSelected, new[] { "chrome.exe", "steam.exe" })
+                    ("TUN-ProxySelected-Discord-Chrome", SplitTunnelMode.ProxySelected, new[] { "Discord.exe", "chrome.exe", "Telegram.exe" }),
+                    ("TUN-BypassSelected", SplitTunnelMode.BypassSelected, new[] { "msedge.exe", "steam.exe" })
                 };
 
                 foreach (var (name, mode, apps) in tunCases)
@@ -125,7 +126,8 @@ public static class CoreSelfVerifier
                         splitMode: mode,
                         splitProcesses: apps,
                         directDomains: sampleDirectDomains,
-                        proxyDomains: sampleProxyDomains
+                        proxyDomains: sampleProxyDomains,
+                        adBlockEnabled: true
                     );
                     var tunPath = Path.Combine(tempDir, $"{name}.json");
                     File.WriteAllText(tunPath, tunJson, Utf8NoBom);

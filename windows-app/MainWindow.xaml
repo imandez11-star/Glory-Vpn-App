@@ -647,12 +647,13 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
 
                                 <!-- 3 Split Mode Pills -->
-                                <Grid Grid.Row="0" Margin="0,0,0,7">
+                                <Grid Grid.Row="0" Margin="0,0,0,6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="5"/>
@@ -668,8 +669,16 @@
                                             Content="فقط انتخابی VPN" Padding="6,7" FontSize="10.5" Click="SetSplitModeProxy_Click"/>
                                 </Grid>
 
+                                <!-- Dynamic Mode Explanation Guide -->
+                                <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrushTheme}"
+                                        BorderThickness="1" CornerRadius="10" Padding="9,7" Margin="0,0,0,7">
+                                    <TextBlock x:Name="SplitModeGuideText"
+                                               Text="حالت تفکیک خاموش است: ترافیک تمام برنامه‌ها از VPN عبور می‌کند."
+                                               FontSize="10" LineHeight="15" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                                </Border>
+
                                 <!-- Quick Presets (Discord Voice/Stream highlighted!) -->
-                                <WrapPanel Grid.Row="1" Margin="0,0,0,7">
+                                <WrapPanel Grid.Row="2" Margin="0,0,0,7">
                                     <Button x:Name="PresetDiscordBtn" Style="{StaticResource SubtleButton}"
                                             Content="🎙 + Discord (ویس + استریم)" Padding="9,5" FontSize="10.5" Margin="0,0,5,5"
                                             Background="{DynamicResource CyanSoftBrush}" BorderBrush="{DynamicResource CyanBrush}"
@@ -680,7 +689,7 @@
                                 </WrapPanel>
 
                                 <!-- Search + Browse .exe + Rescan -->
-                                <Grid Grid.Row="2" Margin="0,0,0,7">
+                                <Grid Grid.Row="3" Margin="0,0,0,7">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="6"/>
@@ -697,7 +706,7 @@
                                 </Grid>
 
                                 <!-- Apps List -->
-                                <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                                <ScrollViewer Grid.Row="4" VerticalScrollBarVisibility="Auto">
                                     <ItemsControl x:Name="SplitAppsListControl">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -726,7 +735,7 @@
                                 </ScrollViewer>
 
                                 <!-- Compact Live Routing Note / Monitor -->
-                                <Border Grid.Row="4" Background="{DynamicResource SurfaceBrush}"
+                                <Border Grid.Row="5" Background="{DynamicResource SurfaceBrush}"
                                         BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1"
                                         CornerRadius="10" Padding="9,6" Margin="0,6,0,0">
                                     <StackPanel>
@@ -950,6 +959,23 @@
                                             </StackPanel>
                                             <CheckBox x:Name="SettingsBypassIranToggle" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
                                                       Click="SettingsBypassIranToggle_Click"/>
+                                        </Grid>
+
+                                        <Border Height="1" Background="{DynamicResource BorderBrushTheme}" Margin="0,0,0,10"/>
+
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                                <TextBlock x:Name="SettingsAdBlockTitle" Text="مسدودسازی تبلیغات (Ad Blocker)"
+                                                           FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                                <TextBlock x:Name="SettingsAdBlockSub" Text="حذف تبلیغات سایت‌ها، پاپ‌آپ‌ها و ردیاب‌ها"
+                                                           FontSize="10" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <CheckBox x:Name="SettingsAdBlockToggle" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
+                                                      Click="SettingsAdBlockToggle_Click"/>
                                         </Grid>
 
                                         <Border Height="1" Background="{DynamicResource BorderBrushTheme}" Margin="0,0,0,10"/>

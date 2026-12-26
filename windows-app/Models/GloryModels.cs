@@ -333,6 +333,7 @@ public class PersistedState
     public bool IsDark { get; set; } = true;
     public bool AutoBestServer { get; set; } = true;
     public bool BypassIran { get; set; } = true;
+    public bool AdBlockEnabled { get; set; } = true;
     public WindowsProxyMode ProxyMode { get; set; } = WindowsProxyMode.Tun;
     public bool LaunchOnStartup { get; set; } = false;
     public SplitTunnelMode SplitMode { get; set; } = SplitTunnelMode.Off;

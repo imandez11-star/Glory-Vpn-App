@@ -43,10 +43,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -91,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -149,6 +152,7 @@ class GloryDashboardActivity : ComponentActivity() {
     private var selectedGuid by mutableStateOf<String?>(null)
     private var autoBestServer by mutableStateOf(true)
     private var bypassIran by mutableStateOf(true)
+    private var adBlockEnabled by mutableStateOf(true)
     private var pinnedServerKeys by mutableStateOf<Set<String>>(emptySet())
     private var isConnected by mutableStateOf(false)
     private var isConnecting by mutableStateOf(false)
@@ -408,6 +412,7 @@ class GloryDashboardActivity : ComponentActivity() {
         isDark = GlorySessionPrefs.isDarkMode(this)
         autoBestServer = GlorySessionPrefs.isAutoBestServer(this)
         bypassIran = GlorySessionPrefs.isBypassIran(this)
+        adBlockEnabled = GlorySessionPrefs.isAdBlockEnabled(this)
         pinnedServerKeys = GlorySessionPrefs.getPinnedServerKeys(this)
         pendingTrafficBytes = GloryTrafficTracker.getPendingBytes()
         liveSessionBytes = GloryTrafficTracker.getSessionBytes()
@@ -600,12 +605,14 @@ class GloryDashboardActivity : ComponentActivity() {
                         GloryProductionSettingsScreen(
                             isPersian = isPersian,
                             bypassIran = bypassIran,
+                            adBlockEnabled = adBlockEnabled,
                             splitEnabled = splitEnabled,
                             splitCount = splitPackages.size,
                             hasLogErrors = liveLogs.any { it.level == GloryLogLevel.ERROR },
                             isCheckingUpdates = isCheckingUpdates,
                             onBack = { currentScreen = GloryDashScreen.HOME },
                             onToggleBypassIran = { enabled -> toggleBypassIran(enabled) },
+                            onToggleAdBlock = { enabled -> toggleAdBlock(enabled) },
                             onOpenSplitTunneling = {
                                 loadSplitTunnelState()
                                 currentScreen = GloryDashScreen.SPLIT_TUNNELING
@@ -875,13 +882,31 @@ class GloryDashboardActivity : ComponentActivity() {
     private fun toggleBypassIran(enabled: Boolean) {
         bypassIran = enabled
         GlorySessionPrefs.setBypassIran(this, enabled)
-        GlorySubscriptionBridge.applyIranBypassRules(enabled)
+        GlorySubscriptionBridge.applyRoutingRules(bypassIran = enabled, adBlockEnabled = adBlockEnabled)
         Toast.makeText(
             this,
             if (enabled) {
                 if (isPersian) "دور زدن سایت‌ها و آی‌پی‌های ایران فعال شد" else "Bypass Iran enabled"
             } else {
                 if (isPersian) "دور زدن سایت‌های ایران غیرفعال شد" else "Bypass Iran disabled"
+            },
+            Toast.LENGTH_SHORT
+        ).show()
+        if (isConnected) {
+            triggerDaemonRestart()
+        }
+    }
+
+    private fun toggleAdBlock(enabled: Boolean) {
+        adBlockEnabled = enabled
+        GlorySessionPrefs.setAdBlockEnabled(this, enabled)
+        GlorySubscriptionBridge.applyRoutingRules(bypassIran = bypassIran, adBlockEnabled = enabled)
+        Toast.makeText(
+            this,
+            if (enabled) {
+                if (isPersian) "مسدودسازی تبلیغات (Ad Blocker) فعال شد" else "Ad Blocker enabled"
+            } else {
+                if (isPersian) "مسدودسازی تبلیغات غیرفعال شد" else "Ad Blocker disabled"
             },
             Toast.LENGTH_SHORT
         ).show()
@@ -2404,20 +2429,29 @@ private fun ProdSubscriberSummaryStrip(
     val palette = LocalGloryPalette.current
     val expireStr = GloryJalali.formatExpireDate(sub.expireAt, isPersian)
     val effectiveUsed = (sub.usedBytes + pendingTrafficBytes).coerceAtLeast(0L)
-    val quotaText = GloryJalali.formatQuotaRatio(
+    val quotaText = GloryJalali.formatCompactQuota(
         usedBytes = effectiveUsed,
         totalGB = sub.totalGB,
         isUnlimited = sub.isUnlimitedQuota,
         isPersian = isPersian
     )
+    val quotaFraction = if (!sub.isUnlimitedQuota && sub.totalGB > 0.0) {
+        val totalBytes = sub.totalGB * 1_073_741_824.0
+        (effectiveUsed.toDouble() / totalBytes).toFloat().coerceIn(0f, 1f)
+    } else {
+        null
+    }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Surface(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onOpenDrawer),
             shape = RoundedCornerShape(16.dp),
@@ -2425,23 +2459,41 @@ private fun ProdSubscriberSummaryStrip(
             border = BorderStroke(1.dp, palette.border)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Icon(imageVector = GloryIcons.Calendar, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = GloryIcons.Calendar,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clipToBounds(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = if (isPersian) "تاریخ انقضا" else "Expires",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textMuted,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = expireStr,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
                         color = palette.textPrimary,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -2451,32 +2503,76 @@ private fun ProdSubscriberSummaryStrip(
         Surface(
             modifier = Modifier
                 .weight(1f)
+                .fillMaxHeight()
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onOpenDrawer),
             shape = RoundedCornerShape(16.dp),
             color = palette.card,
             border = BorderStroke(1.dp, palette.border)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.Center
             ) {
-                Icon(imageVector = GloryIcons.DataUsage, contentDescription = null, tint = palette.emerald, modifier = Modifier.size(18.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isPersian) "حجم مصرفی" else "Data Used",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textMuted,
-                        maxLines = 1
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = GloryIcons.DataUsage,
+                        contentDescription = null,
+                        tint = palette.emerald,
+                        modifier = Modifier.size(16.dp)
                     )
-                    Text(
-                        text = quotaText,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = palette.emerald,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clipToBounds(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (isPersian) "حجم مصرفی" else "Data Used",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = quotaText,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = palette.emerald,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (quotaFraction != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(palette.elevated)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(quotaFraction.coerceAtLeast(0.03f))
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(
+                                    if (quotaFraction >= 0.9f) palette.crimson else palette.emerald
+                                )
+                        )
+                    }
                 }
             }
         }

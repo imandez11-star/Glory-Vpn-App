@@ -1,10 +1,10 @@
 ; =============================================================================
-; Glory VPN — Custom Branded Windows Installer (Inno Setup 6)
+; Glory VPN — Custom Dark Neo-Glass Windows Installer (Inno Setup 6)
 ; Features:
-; - Custom dark-indigo Glory VPN sidebar & header wizard artwork
+; - Bespoke Glory VPN dark-navy (#060A14) + cyan (#22D3EE) + indigo (#6366F1) wizard theme
+; - Custom dark-glass sidebar & header shield artwork
 ; - Persistent AppId for seamless in-place upgrades without uninstalling
 ; - Auto-terminates running GloryVPN.exe, sing-box.exe & xray.exe before upgrade/uninstall
-; - Bilingual English & Persian welcome messages, Desktop shortcut & Startup option
 ; =============================================================================
 
 #ifndef AppVersion
@@ -50,11 +50,15 @@ DisableProgramGroupPage=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-WelcomeLabel1=Welcome to Glory VPN Setup
-WelcomeLabel2=Install Glory VPN {#AppVersion} for Windows (x64) powered by Xray-core v26 + Isolated Wintun TUN (full UDP for Discord Voice & Streaming) and Smart Per-App / Per-Domain Split Tunneling.%n%nUpgrading over an existing installation preserves your subscription and settings automatically.
+SetupWindowTitle=Glory VPN {#AppVersion} — Setup
+WelcomeLabel1=Glory VPN {#AppVersion}
+WelcomeLabel2=Install Glory VPN for Windows (x64):%n%n  • Isolated Wintun TUN (full UDP for Discord Voice & Streaming)%n  • Smart Per-App & Per-Domain Split Tunneling%n  • Built-in Ad Blocker & Iranian Sites Auto-Bypass%n%nUpgrading over an existing installation preserves your subscription and settings automatically.
+FinishedHeadingLabel=Glory VPN is Ready
+FinishedLabelNoIcons=Glory VPN {#AppVersion} has been installed on your computer.
+FinishedLabel=Glory VPN {#AppVersion} has been installed successfully. You can launch it now to connect.
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "desktopicon"; Description: "Create a Glory VPN shortcut on the Desktop"; GroupDescription: "Shortcuts:"
 Name: "startup"; Description: "Launch Glory VPN automatically when Windows starts"; GroupDescription: "Startup Options:"; Flags: unchecked
 
 [Files]
@@ -69,7 +73,7 @@ Name: "{autodesktop}\Glory VPN"; Filename: "{app}\GloryVPN.exe"; Tasks: desktopi
 Root: HKCU; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GloryVPN"; ValueData: """{app}\GloryVPN.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
-Filename: "{app}\GloryVPN.exe"; Description: "{cm:LaunchProgram,Glory VPN}"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\GloryVPN.exe"; Description: "Launch Glory VPN now"; Flags: nowait postinstall skipifsilent shellexec
 
 [Code]
 procedure StopRunningGloryProcesses();
@@ -96,8 +100,73 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  BgDark: TColor;
+  SurfaceDark: TColor;
+  CardDark: TColor;
+  CyanAccent: TColor;
+  TextPrimary: TColor;
+  TextSecondary: TColor;
 begin
+  { Inno Setup uses BGR hex format ($00BBGGRR) matching Glory VPN Neo-Glass Dark Theme }
+  BgDark := $00140A06;        { #060A14 }
+  SurfaceDark := $0028150D;   { #0D1528 }
+  CardDark := $00331B11;      { #111B33 }
+  CyanAccent := $00EED322;    { #22D3EE }
+  TextPrimary := $00FCFAF8;   { #F8FAFC }
+  TextSecondary := $00E1D5CB; { #CBD5E1 }
+
+  WizardForm.Color := BgDark;
+  WizardForm.Font.Name := 'Segoe UI';
+  WizardForm.Font.Color := TextPrimary;
+
+  WizardForm.MainPanel.Color := SurfaceDark;
+  WizardForm.WelcomePage.Color := BgDark;
+  WizardForm.InnerPage.Color := BgDark;
+  WizardForm.FinishedPage.Color := BgDark;
+  WizardForm.SelectDirPage.Color := BgDark;
+  WizardForm.SelectTasksPage.Color := BgDark;
+  WizardForm.ReadyPage.Color := BgDark;
+  WizardForm.InstallingPage.Color := BgDark;
+
+  WizardForm.Bevel.Visible := False;
+  WizardForm.Bevel1.Visible := False;
+
+  { Welcome Page Typography }
+  WizardForm.WelcomeLabel1.Font.Name := 'Segoe UI';
+  WizardForm.WelcomeLabel1.Font.Size := 15;
   WizardForm.WelcomeLabel1.Font.Style := [fsBold];
-  WizardForm.WelcomeLabel1.Font.Color := $004F46E5;
+  WizardForm.WelcomeLabel1.Font.Color := CyanAccent;
+  WizardForm.WelcomeLabel2.Font.Color := TextSecondary;
+
+  { Inner Header Typography }
   WizardForm.PageNameLabel.Font.Style := [fsBold];
+  WizardForm.PageNameLabel.Font.Color := CyanAccent;
+  WizardForm.PageDescriptionLabel.Font.Color := TextSecondary;
+
+  { Directory & Tasks Pages }
+  WizardForm.SelectDirLabel.Font.Color := TextPrimary;
+  WizardForm.SelectDirBrowseLabel.Font.Color := TextSecondary;
+  WizardForm.DiskSpaceLabel.Font.Color := CyanAccent;
+  WizardForm.DirEdit.Color := CardDark;
+  WizardForm.DirEdit.Font.Color := TextPrimary;
+
+  WizardForm.SelectTasksLabel.Font.Color := TextPrimary;
+  WizardForm.TasksList.Color := SurfaceDark;
+  WizardForm.TasksList.Font.Color := TextPrimary;
+
+  { Ready & Installing Pages }
+  WizardForm.ReadyLabel.Font.Color := TextPrimary;
+  WizardForm.ReadyMemo.Color := SurfaceDark;
+  WizardForm.ReadyMemo.Font.Color := TextSecondary;
+  WizardForm.StatusLabel.Font.Color := CyanAccent;
+  WizardForm.FilenameLabel.Font.Color := TextSecondary;
+
+  { Finished Page }
+  WizardForm.FinishedHeadingLabel.Font.Style := [fsBold];
+  WizardForm.FinishedHeadingLabel.Font.Size := 14;
+  WizardForm.FinishedHeadingLabel.Font.Color := CyanAccent;
+  WizardForm.FinishedLabel.Font.Color := TextSecondary;
+  WizardForm.RunList.Color := BgDark;
+  WizardForm.RunList.Font.Color := TextPrimary;
 end;

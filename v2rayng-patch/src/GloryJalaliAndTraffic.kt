@@ -193,6 +193,44 @@ object GloryJalali {
         return if (isPersian) "$usedText از $totalDisplay" else "$usedText / $totalDisplay"
     }
 
+    /**
+     * Compact ratio designed for narrow two-column summary cards (e.g. "۴۲.۸ / ۱۰۰ GB" or "۱۸۰ MB / ۱۰۰ GB")
+     * so the value never overflows its card bounds at any screen width or system font scale.
+     */
+    fun formatCompactQuota(
+        usedBytes: Long,
+        totalGB: Double,
+        isUnlimited: Boolean,
+        isPersian: Boolean
+    ): String {
+        val safe = usedBytes.coerceAtLeast(0L)
+        if (isUnlimited || totalGB <= 0.0) {
+            val usedRaw = when {
+                safe >= 1_099_511_627_776L -> String.format(Locale.US, "%.1f TB", safe / 1_099_511_627_776.0)
+                safe >= 1_073_741_824L -> String.format(Locale.US, "%.1f GB", safe / 1_073_741_824.0)
+                safe >= 1_048_576L -> String.format(Locale.US, "%.0f MB", safe / 1_048_576.0)
+                safe >= 1_024L -> String.format(Locale.US, "%.0f KB", safe / 1_024.0)
+                else -> "0 MB"
+            }
+            val combined = "$usedRaw / ∞"
+            return if (isPersian) "\u2066${toPersianDigits(combined)}\u2069" else combined
+        }
+
+        val totalFmt = if (totalGB % 1.0 == 0.0) {
+            totalGB.toInt().toString()
+        } else {
+            String.format(Locale.US, "%.1f", totalGB)
+        }
+        val compactRaw = when {
+            safe == 0L -> "0 / $totalFmt GB"
+            safe >= 1_099_511_627_776L -> String.format(Locale.US, "%.1f TB / %s GB", safe / 1_099_511_627_776.0, totalFmt)
+            safe >= 1_073_741_824L -> String.format(Locale.US, "%.1f / %s GB", safe / 1_073_741_824.0, totalFmt)
+            safe >= 1_048_576L -> String.format(Locale.US, "%.0f MB / %s GB", safe / 1_048_576.0, totalFmt)
+            else -> String.format(Locale.US, "%.0f KB / %s GB", safe / 1_024.0, totalFmt)
+        }
+        return if (isPersian) "\u2066${toPersianDigits(compactRaw)}\u2069" else compactRaw
+    }
+
     fun formatDeviceRatio(onlineCount: Int, maxDevices: Int, isPersian: Boolean): String {
         return if (maxDevices > 0) {
             if (isPersian) {

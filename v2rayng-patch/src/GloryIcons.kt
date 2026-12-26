@@ -406,6 +406,17 @@ object GloryIcons {
             }
         }
     }
+
+    val AdBlock: ImageVector by lazy {
+        icon("AdBlock") {
+            path(stroke = strokeFill, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3f); lineTo(19f, 6f); lineTo(19f, 12f)
+                quadTo(19f, 18f, 12f, 21f)
+                quadTo(5f, 18f, 5f, 12f); lineTo(5f, 6f); close()
+                moveTo(8.5f, 8.5f); lineTo(15.5f, 15.5f)
+            }
+        }
+    }
 }
 
 

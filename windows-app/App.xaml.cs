@@ -21,14 +21,53 @@ public partial class App : System.Windows.Application
 
         base.OnStartup(e);
 
-        _singleInstanceMutex = new Mutex(true, "Global\\GloryVPN_Desktop_SingleInstance_v2", out var isNew);
-        if (!isNew)
+        var waitPrevious = e.Args.Any(a => string.Equals(a, "--wait-previous", StringComparison.OrdinalIgnoreCase));
+        var maxWaitMs = waitPrevious ? 6500 : 900;
+        var acquired = false;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        while (true)
         {
-            System.Windows.MessageBox.Show(
-                "Glory VPN is already running in the system tray.",
-                "Glory VPN",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information
+            var candidate = new Mutex(true, "Global\\GloryVPN_Desktop_SingleInstance_v2", out var isNew);
+            if (isNew)
+            {
+                _singleInstanceMutex = candidate;
+                acquired = true;
+                break;
+            }
+
+            try
+            {
+                if (candidate.WaitOne(0))
+                {
+                    _singleInstanceMutex = candidate;
+                    acquired = true;
+                    break;
+                }
+            }
+            catch (AbandonedMutexException)
+            {
+                _singleInstanceMutex = candidate;
+                acquired = true;
+                break;
+            }
+
+            candidate.Dispose();
+            if (sw.ElapsedMilliseconds >= maxWaitMs)
+            {
+                break;
+            }
+
+            Thread.Sleep(150);
+        }
+
+        if (!acquired)
+        {
+            ApplyTheme(isDark: true);
+            Services.GloryDialogWindow.ShowInfo(
+                message: "برنامه Glory VPN هم‌اکنون در حال اجرا است.\nلطفاً از آیکون نوار وظیفه (System Tray) پایین صفحه آن را باز کنید.",
+                title: "Glory VPN در حال اجراست",
+                isPersian: true
             );
             Shutdown();
             return;
@@ -60,6 +99,21 @@ public partial class App : System.Windows.Application
         }
     }
 
+    public void ReleaseSingleInstanceMutex()
+    {
+        try
+        {
+            _singleInstanceMutex?.ReleaseMutex();
+        }
+        catch { }
+        try
+        {
+            _singleInstanceMutex?.Dispose();
+        }
+        catch { }
+        _singleInstanceMutex = null;
+    }
+
     private static void LogCrash(string source, Exception? ex)
     {
         if (ex == null) return;
@@ -79,12 +133,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        try
-        {
-            _singleInstanceMutex?.ReleaseMutex();
-            _singleInstanceMutex?.Dispose();
-        }
-        catch { }
+        ReleaseSingleInstanceMutex();
         base.OnExit(e);
     }
 

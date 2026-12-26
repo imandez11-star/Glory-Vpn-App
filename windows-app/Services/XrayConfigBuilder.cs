@@ -79,6 +79,45 @@ public static class XrayConfigBuilder
         "fe80::/10"
     ];
 
+    private static readonly string[] BuiltInAdBlockDomains =
+    [
+        "domain:doubleclick.net",
+        "domain:googlesyndication.com",
+        "domain:googleadservices.com",
+        "domain:adservice.google.com",
+        "domain:pagead2.googlesyndication.com",
+        "domain:ads.google.com",
+        "domain:admob.com",
+        "domain:taboola.com",
+        "domain:outbrain.com",
+        "domain:adnxs.com",
+        "domain:criteo.com",
+        "domain:criteo.net",
+        "domain:pubmatic.com",
+        "domain:rubiconproject.com",
+        "domain:openx.net",
+        "domain:amazon-adsystem.com",
+        "domain:unityads.unity3d.com",
+        "domain:applovin.com",
+        "domain:vungle.com",
+        "domain:ironsrc.com",
+        "domain:chartboost.com",
+        "domain:mopub.com",
+        "domain:scorecardresearch.com",
+        "domain:quantserve.com",
+        "domain:zedo.com",
+        "domain:popads.net",
+        "domain:popcash.net",
+        "domain:propellerads.com",
+        "domain:mgid.com",
+        "domain:revcontent.com",
+        "domain:yektanet.com",
+        "domain:sanjagh.pro",
+        "domain:tapsell.ir",
+        "domain:adad.ir",
+        "domain:mediaad.org"
+    ];
+
     public static bool SupportsXray(ServerNode node)
     {
         var raw = (node.RawUri ?? string.Empty).Trim();
@@ -101,7 +140,8 @@ public static class XrayConfigBuilder
         int directSocksPort = 0,
         int directHttpPort = 0,
         IEnumerable<string>? directDomains = null,
-        IEnumerable<string>? proxyDomains = null)
+        IEnumerable<string>? proxyDomains = null,
+        bool adBlockEnabled = false)
     {
         var proxyOutbound = BuildProxyOutbound(node, resolvedServerIp);
         var hasGeoIp = useGeoAssets && File.Exists(Path.Combine(coreDir, "geoip.dat"));
@@ -118,6 +158,7 @@ public static class XrayConfigBuilder
         var routing = BuildRoutingSection(
             localDnsIp: localDnsIp,
             bypassIran: bypassIran,
+            adBlockEnabled: adBlockEnabled,
             hasGeoIp: hasGeoIp,
             hasGeoSite: hasGeoSite,
             hasDualDirectInbounds: hasDualDirectInbounds,
@@ -412,6 +453,7 @@ public static class XrayConfigBuilder
     private static Dictionary<string, object> BuildRoutingSection(
         string localDnsIp,
         bool bypassIran,
+        bool adBlockEnabled,
         bool hasGeoIp,
         bool hasGeoSite,
         bool hasDualDirectInbounds,
@@ -484,6 +526,19 @@ public static class XrayConfigBuilder
                 ["type"] = "field",
                 ["ip"] = userProxyIps,
                 ["outboundTag"] = "proxy"
+            });
+        }
+
+        // 4.5. Ad Blocker & Trackers (blocks ads/trackers cleanly without breaking YouTube/Instagram content)
+        if (adBlockEnabled)
+        {
+            var adDomains = new List<string>(BuiltInAdBlockDomains);
+            if (hasGeoSite) adDomains.Insert(0, "geosite:category-ads-all");
+            rules.Add(new Dictionary<string, object>
+            {
+                ["type"] = "field",
+                ["domain"] = adDomains,
+                ["outboundTag"] = "block"
             });
         }
 

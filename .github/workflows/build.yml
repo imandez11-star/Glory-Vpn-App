@@ -216,9 +216,9 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Apply Glory VPN Patch (Minimal Login, QR, Jalali, Traffic Meter, Bypass Iran, Pins)
+      - name: Apply Glory VPN Patch (Ad Blocker, Minimal Login, QR, Jalali, Traffic Meter, Bypass Iran, Pins)
         run: |
-          GLORY_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER))
+          GLORY_VERSION_CODE=$((20000000 + GITHUB_RUN_NUMBER))
           GLORY_VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           echo "GLORY_VERSION_CODE=${GLORY_VERSION_CODE}" >> "$GITHUB_ENV"
           echo "GLORY_VERSION_NAME=${GLORY_VERSION_NAME}" >> "$GITHUB_ENV"
@@ -264,44 +264,45 @@ jobs:
           done
           echo "All APKs verified to bundle libhev-socks5-tunnel.so!"
 
-      - name: Sign arm64-v8a, armeabi-v7a, and universal APKs (Consistent Key for In-Place Updates)
+      - name: Sign arm64-v8a, armeabi-v7a, and universal APKs (Permanent Key for In-Place Updates)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           mkdir -p release_apks
           KEYSTORE_PATH="$GITHUB_WORKSPACE/glory_release.jks"
+          SIGNING_SOURCE=""
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Using persistent release signing keystore from GitHub Secrets..."
-            echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-            KS_PASS="$KEYSTORE_PASSWORD"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "Using persistent release signing keystore from GitHub Secrets (KEYSTORE_BASE64)..."
+            echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+            KS_PASS="${KEYSTORE_PASSWORD:?KEYSTORE_PASSWORD secret is required when KEYSTORE_BASE64 is set}"
             K_ALIAS="${KEY_ALIAS:-gloryvpn}"
             K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
-          elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
-            echo "KEYSTORE_BASE64 secret not set; using persistent project keystore for seamless in-place APK upgrades..."
-            base64 -d "$GITHUB_WORKSPACE/debug.keystore.base64" > "$KEYSTORE_PATH"
+            SIGNING_SOURCE="GitHub Secret (KEYSTORE_BASE64)"
+          elif [ -s "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+            echo "KEYSTORE_BASE64 secret not set; using persistent project keystore (debug.keystore.base64) for seamless in-place APK upgrades..."
+            tr -d '\r\n' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 -d > "$KEYSTORE_PATH"
             KS_PASS="android"
             K_ALIAS="androiddebugkey"
             K_PASS="android"
+            SIGNING_SOURCE="Repository persistent keystore (debug.keystore.base64)"
           else
-            echo "::warning::No persistent keystore found; generating ephemeral fallback keystore..."
-            KS_PASS=$(openssl rand -hex 16)
-            K_ALIAS="gloryvpn"
-            K_PASS="$KS_PASS"
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE_PATH" \
-              -alias "$K_ALIAS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KS_PASS" -keypass "$K_PASS" \
-              -dname "CN=Glory VPN, OU=Mobile, O=Glory VPN, L=Global, S=Global, C=US"
+            echo "::error::PERMANENT SIGNING KEY MISSING! Refusing to generate a random ephemeral keystore because random keys break Android in-place APK updates. Add KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
           fi
+
+          # Verify keystore integrity before signing
+          keytool -list -keystore "$KEYSTORE_PATH" -alias "$K_ALIAS" -storepass "$KS_PASS" >/dev/null
+          echo "Verified signing keystore from: ${SIGNING_SOURCE} (alias=${K_ALIAS})"
 
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
           APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
 
           TAG_VER="${{ github.event.inputs.release_version }}"
           if [ -z "$TAG_VER" ]; then
@@ -312,6 +313,8 @@ jobs:
             fi
           fi
           echo "RELEASE_TAG=${TAG_VER}" >> "$GITHUB_ENV"
+
+          EXPECTED_CERT_SHA256=""
 
           sign_variant() {
             local pattern="$1"
@@ -335,7 +338,43 @@ jobs:
               --key-pass "pass:${K_PASS}" \
               --out "$signed" \
               "$aligned"
-            "$APKSIGNER" verify --verbose --print-certs "$signed" | grep -E "Verifies|Signer #1 certificate SHA-256" || true
+
+            # Verify signature + identical certificate SHA-256 across all ABI variants
+            local verify_out
+            verify_out=$("$APKSIGNER" verify --verbose --print-certs "$signed")
+            echo "$verify_out" | grep -E "Verifies|Signer #1 certificate SHA-256"
+            local cert_sha
+            cert_sha=$(echo "$verify_out" | grep "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}' | head -n 1)
+            if [ -z "$cert_sha" ]; then
+              echo "::error::Failed to read Signer #1 SHA-256 digest from $signed"
+              exit 1
+            fi
+            if [ -z "$EXPECTED_CERT_SHA256" ]; then
+              EXPECTED_CERT_SHA256="$cert_sha"
+            elif [ "$cert_sha" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::Signing certificate mismatch on $signed ($cert_sha != $EXPECTED_CERT_SHA256)"
+              exit 1
+            fi
+
+            # Verify package name, monotonic versionCode, and non-debuggable release flag
+            local badging
+            badging=$("$AAPT2" dump badging "$signed")
+            local pkg_line
+            pkg_line=$(echo "$badging" | head -n 1)
+            echo "Verified badging (${label}): ${pkg_line}"
+            if ! echo "$pkg_line" | grep -q "name='com.gloryvpn.client'"; then
+              echo "::error::Unexpected applicationId in $signed: $pkg_line"
+              exit 1
+            fi
+            if ! echo "$pkg_line" | grep -q "versionCode='${GLORY_VERSION_CODE}'"; then
+              echo "::error::Expected versionCode='${GLORY_VERSION_CODE}' in $signed, got: $pkg_line"
+              exit 1
+            fi
+            if echo "$badging" | grep -q "^application-debuggable"; then
+              echo "::error::$signed is debuggable! Refusing to release a debuggable APK."
+              exit 1
+            fi
+
             rm -f "$aligned" "${signed}.idsig"
           }
 
@@ -343,7 +382,16 @@ jobs:
           sign_variant "armeabi-v7a" "armeabi-v7a"
           sign_variant "universal" "universal"
 
-          (cd release_apks && sha256sum *.apk > SHA256SUMS-Android.txt)
+          {
+            echo "# Glory VPN Android Release Verification"
+            echo "# Package: com.gloryvpn.client"
+            echo "# Version: ${GLORY_VERSION_NAME} (versionCode=${GLORY_VERSION_CODE})"
+            echo "# Signing Source: ${SIGNING_SOURCE}"
+            echo "# Signer SHA-256: ${EXPECTED_CERT_SHA256}"
+            echo ""
+            (cd release_apks && sha256sum *.apk)
+          } > release_apks/SHA256SUMS-Android.txt
+          cat release_apks/SHA256SUMS-Android.txt
           ls -lh release_apks/
           rm -f "$KEYSTORE_PATH"
 

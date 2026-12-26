@@ -1122,7 +1122,8 @@ public partial class MainWindow : Window
                 splitProcesses: _state.SplitProcesses,
                 directDomains: _state.DirectDomains,
                 proxyDomains: _state.ProxyDomains,
-                preferredMode: _state.ProxyMode
+                preferredMode: _state.ProxyMode,
+                adBlockEnabled: _state.AdBlockEnabled
             );
 
             _isConnecting = false;
@@ -1726,6 +1727,24 @@ public partial class MainWindow : Window
         StyleBtn(SplitModeOffBtn, _state.SplitMode == SplitTunnelMode.Off);
         StyleBtn(SplitModeBypassBtn, _state.SplitMode == SplitTunnelMode.BypassSelected);
         StyleBtn(SplitModeProxyBtn, _state.SplitMode == SplitTunnelMode.ProxySelected);
+        UpdateSplitModeGuideText();
+    }
+
+    private void UpdateSplitModeGuideText()
+    {
+        var fa = _state.IsPersian;
+        SplitModeGuideText.Text = _state.SplitMode switch
+        {
+            SplitTunnelMode.BypassSelected => fa
+                ? "🟢 عبور مستقیم (Bypass): همه برنامه‌ها از VPN عبور می‌کنند به جز برنامه‌های تیک‌خورده (مستقیم و بدون VPN باز می‌شوند). مناسب بازی‌ها و اپ‌های بانکی — پس از تغییر، «✓ اعمال» را بزنید."
+                : "🟢 Bypass Selected: All apps use VPN EXCEPT checked apps (which connect directly). Great for games & local apps — click '✓ Apply' when connected.",
+            SplitTunnelMode.ProxySelected => fa
+                ? "🔵 فقط انتخابی VPN (ایزوله): فقط برنامه‌های تیک‌خورده (مثلاً دیسکورد، مرورگر یا تلگرام) با TCP+UDP از VPN عبور می‌کنند و سایر برنامه‌های ویندوز کاملاً مستقیم و دست‌نخورده می‌مانند."
+                : "🔵 Only Selected via VPN (Isolated): ONLY checked apps (e.g. Discord, Chrome, Telegram) tunnel TCP+UDP via VPN; all other Windows apps stay 100% direct & untouched.",
+            _ => fa
+                ? "⚪ خاموش: ترافیک همه برنامه‌های ویندوز از VPN عبور می‌کند (سایت‌های ایرانی در صورت فعال بودن گزینه عبور مستقیم ایران، بدون VPN باز می‌شوند)."
+                : "⚪ Off: All Windows apps route through VPN (Iranian sites still bypass directly when Bypass Iran is enabled)."
+        };
     }
 
     private void UpdateSplitNavBadge()
@@ -1990,6 +2009,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void SettingsAdBlockToggle_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _state.AdBlockEnabled = SettingsAdBlockToggle.IsChecked == true;
+            _store.Save(_state);
+            SyncSettingsTogglesToUi();
+            AppendLog("ADBLOCK", $"Ad Blocker & Trackers = {_state.AdBlockEnabled}", LogLevel.Info);
+            if (_isConnected && GetSelectedServer() is { } current)
+            {
+                await ConnectToServerAsync(current);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog("ADBLOCK", ex.Message, LogLevel.Error);
+        }
+    }
+
     private async void SetEngineTun_Click(object sender, RoutedEventArgs e)
     {
         _state.ProxyMode = WindowsProxyMode.Tun;
@@ -2031,11 +2069,17 @@ public partial class MainWindow : Window
 
         if (SingBoxCoreManager.TryRestartAsAdministrator(out var err))
         {
+            // Release the single-instance mutex immediately so the elevated instance acquires it with zero conflict
+            (System.Windows.Application.Current as App)?.ReleaseSingleInstanceMutex();
             ExitApplicationCleanly();
         }
         else if (!string.IsNullOrWhiteSpace(err))
         {
-            ShowBanner(err, isError: true);
+            GloryDialogWindow.ShowError(
+                message: err,
+                title: _state.IsPersian ? "خطای اجرای مدیر (Administrator)" : "Administrator Elevation Error",
+                isPersian: _state.IsPersian
+            );
         }
     }
 
@@ -2143,13 +2187,16 @@ public partial class MainWindow : Window
     private async void SignOut_Click(object sender, RoutedEventArgs e)
     {
         CloseMenuDrawer();
-        var confirm = System.Windows.MessageBox.Show(
-            _state.IsPersian ? "آیا می‌خواهید از حساب اشتراک خود خارج شوید؟" : "Sign out of your current subscription?",
-            "Glory VPN",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Question
+        var confirmed = GloryDialogWindow.ShowConfirm(
+            message: _state.IsPersian
+                ? "آیا می‌خواهید از حساب اشتراک فعلی خود خارج شوید؟"
+                : "Sign out of your current subscription?",
+            title: _state.IsPersian ? "خروج از حساب" : "Sign Out",
+            confirmText: _state.IsPersian ? "بله، خروج" : "Sign Out",
+            cancelText: _state.IsPersian ? "انصراف" : "Cancel",
+            isPersian: _state.IsPersian
         );
-        if (confirm != MessageBoxResult.Yes) return;
+        if (!confirmed) return;
 
         await DisconnectAsync(sendOfflinePresence: true);
         _state.Subscription = null;
@@ -2364,6 +2411,7 @@ public partial class MainWindow : Window
         HomeBypassIranToggle.IsChecked = _state.BypassIran;
         SplitBypassIranToggle.IsChecked = _state.BypassIran;
         SettingsBypassIranToggle.IsChecked = _state.BypassIran;
+        SettingsAdBlockToggle.IsChecked = _state.AdBlockEnabled;
         SettingsThemeToggle.IsChecked = _state.IsDark;
         SettingsStartupToggle.IsChecked = _state.LaunchOnStartup;
         ThemeTopIcon.Text = _state.IsDark ? "☀" : "🌙";
@@ -2611,7 +2659,10 @@ public partial class MainWindow : Window
         SettingsRestartAdminBtn.Content = fa ? "🛡 اجرای مجدد با دسترسی مدیر (برای تانل)" : "🛡 Restart as Admin (Enable TUN)";
         SettingsBypassIranTitle.Text = fa ? "دور زدن سایت‌های ایران" : "Bypass Iran Sites & IPs";
         SettingsBypassIranSub.Text = fa ? "سایت‌های .ir و بانک‌ها مستقیم" : ".ir sites & local banks direct";
+        SettingsAdBlockTitle.Text = fa ? "مسدودسازی تبلیغات (Ad Blocker)" : "Ad Blocker & Trackers";
+        SettingsAdBlockSub.Text = fa ? "حذف تبلیغات سایت‌ها، پاپ‌آپ‌ها و ردیاب‌ها" : "Blocks web ads, popups & trackers";
         SettingsProxyPortsTitle.Text = fa ? "پورت پروکسی محلی" : "Local Proxy Ports";
+        UpdateSplitModeGuideText();
         SettingsCopyPortsBtn.Content = fa ? "کپی SOCKS5" : "Copy SOCKS5";
         SettingsThemeLabel.Text = fa ? "حالت تاریک شیشه‌ای" : "Neo-Glass Dark Theme";
         SettingsStartupLabel.Text = fa ? "اجرا با شروع ویندوز" : "Launch on Windows Startup";

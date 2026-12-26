@@ -140,6 +140,7 @@ public sealed class SingBoxCoreManager : IDisposable
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
+                Arguments = "--wait-previous",
                 UseShellExecute = true,
                 Verb = "runas",
                 WorkingDirectory = AppContext.BaseDirectory
@@ -198,7 +199,8 @@ public sealed class SingBoxCoreManager : IDisposable
         SplitTunnelMode splitMode,
         IEnumerable<string> splitProcesses,
         IEnumerable<string>? directDomains,
-        IEnumerable<string>? proxyDomains)
+        IEnumerable<string>? proxyDomains,
+        bool adBlockEnabled = false)
     {
         if (!IsTunActive || _activeNode == null) return (true, null);
 
@@ -226,7 +228,8 @@ public sealed class SingBoxCoreManager : IDisposable
             splitMode: splitMode,
             splitProcesses: splitProcesses?.ToList() ?? new List<string>(),
             directDomains: directDomains?.ToList() ?? new List<string>(),
-            proxyDomains: proxyDomains?.ToList() ?? new List<string>()
+            proxyDomains: proxyDomains?.ToList() ?? new List<string>(),
+            adBlockEnabled: adBlockEnabled
         );
     }
 
@@ -248,7 +251,8 @@ public sealed class SingBoxCoreManager : IDisposable
         IEnumerable<string> splitProcesses,
         IEnumerable<string>? directDomains = null,
         IEnumerable<string>? proxyDomains = null,
-        WindowsProxyMode preferredMode = WindowsProxyMode.Tun)
+        WindowsProxyMode preferredMode = WindowsProxyMode.Tun,
+        bool adBlockEnabled = false)
     {
         await StopAsync();
 
@@ -324,7 +328,8 @@ public sealed class SingBoxCoreManager : IDisposable
                 physicalDnsIp: physicalDnsIp,
                 resolvedServerIp: resolvedServerIp,
                 directDomains: directList,
-                proxyDomains: proxyList
+                proxyDomains: proxyList,
+                adBlockEnabled: adBlockEnabled
             );
             if (!xrayOk)
             {
@@ -343,7 +348,8 @@ public sealed class SingBoxCoreManager : IDisposable
                     splitMode: splitMode,
                     splitProcesses: procList,
                     directDomains: directList,
-                    proxyDomains: proxyList
+                    proxyDomains: proxyList,
+                    adBlockEnabled: adBlockEnabled
                 );
 
                 if (tunOk)
@@ -406,7 +412,8 @@ public sealed class SingBoxCoreManager : IDisposable
         SplitTunnelMode splitMode,
         List<string> splitProcesses,
         List<string> directDomains,
-        List<string> proxyDomains)
+        List<string> proxyDomains,
+        bool adBlockEnabled)
     {
         var tunConfigPath = Path.Combine(_runtimeDir, "active_singbox_tun.json");
         var tunJson = SingBoxTunConfigBuilder.BuildJson(
@@ -418,7 +425,8 @@ public sealed class SingBoxCoreManager : IDisposable
             splitMode: splitMode,
             splitProcesses: splitProcesses,
             directDomains: directDomains,
-            proxyDomains: proxyDomains
+            proxyDomains: proxyDomains,
+            adBlockEnabled: adBlockEnabled
         );
         await File.WriteAllTextAsync(tunConfigPath, tunJson, Utf8NoBom);
 
@@ -539,7 +547,8 @@ public sealed class SingBoxCoreManager : IDisposable
         string physicalDnsIp,
         string? resolvedServerIp,
         List<string> directDomains,
-        List<string> proxyDomains)
+        List<string> proxyDomains,
+        bool adBlockEnabled)
     {
         var configPath = Path.Combine(_runtimeDir, "active_xray_config.json");
         var configJson = XrayConfigBuilder.BuildJson(
@@ -555,7 +564,8 @@ public sealed class SingBoxCoreManager : IDisposable
             directSocksPort: _xrayDirectSocksPort,
             directHttpPort: _xrayDirectHttpPort,
             directDomains: directDomains,
-            proxyDomains: proxyDomains
+            proxyDomains: proxyDomains,
+            adBlockEnabled: adBlockEnabled
         );
         await File.WriteAllTextAsync(configPath, configJson, Utf8NoBom);
 
@@ -576,7 +586,8 @@ public sealed class SingBoxCoreManager : IDisposable
                 directSocksPort: _xrayDirectSocksPort,
                 directHttpPort: _xrayDirectHttpPort,
                 directDomains: directDomains,
-                proxyDomains: proxyDomains
+                proxyDomains: proxyDomains,
+                adBlockEnabled: adBlockEnabled
             );
             await File.WriteAllTextAsync(configPath, configJson, Utf8NoBom);
             (checkOk, checkErr) = await RunXrayConfigTestAsync(xrayExe, configPath);

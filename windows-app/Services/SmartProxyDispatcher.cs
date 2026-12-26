@@ -31,16 +31,27 @@ public sealed class SmartProxyDispatcher : IDisposable
 
     private static readonly Dictionary<string, string[]> ProcessFamilies = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Discord.exe"] = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"],
-        ["steam.exe"] = ["steam.exe", "steamwebhelper.exe"],
-        ["chrome.exe"] = ["chrome.exe"],
-        ["msedge.exe"] = ["msedge.exe", "msedgewebview2.exe"],
-        ["firefox.exe"] = ["firefox.exe"],
-        ["brave.exe"] = ["brave.exe"],
-        ["Telegram.exe"] = ["Telegram.exe"],
+        ["Discord.exe"] = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe", "Update.exe"],
+        ["steam.exe"] = ["steam.exe", "steamwebhelper.exe", "steamservice.exe"],
+        ["chrome.exe"] = ["chrome.exe", "chrome_proxy.exe"],
+        ["msedge.exe"] = ["msedge.exe", "msedgewebview2.exe", "msedge_proxy.exe"],
+        ["firefox.exe"] = ["firefox.exe", "plugin-container.exe"],
+        ["brave.exe"] = ["brave.exe", "brave_proxy.exe"],
+        ["opera.exe"] = ["opera.exe", "opera_gx.exe"],
+        ["opera_gx.exe"] = ["opera_gx.exe", "opera.exe"],
+        ["vivaldi.exe"] = ["vivaldi.exe"],
+        ["zen.exe"] = ["zen.exe"],
+        ["arc.exe"] = ["Arc.exe"],
+        ["chromium.exe"] = ["chromium.exe"],
+        ["waterfox.exe"] = ["waterfox.exe"],
+        ["librewolf.exe"] = ["librewolf.exe"],
+        ["browser.exe"] = ["browser.exe"],
+        ["Telegram.exe"] = ["Telegram.exe", "Updater.exe"],
         ["Code.exe"] = ["Code.exe"],
         ["Spotify.exe"] = ["Spotify.exe"]
     };
+
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MIB_TCPROW_OWNER_PID
@@ -61,6 +72,19 @@ public sealed class SmartProxyDispatcher : IDisposable
         int ipVersion,
         int tblClass,
         uint reserved);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(
+        IntPtr hProcess,
+        uint dwFlags,
+        System.Text.StringBuilder lpExeName,
+        ref int lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     private readonly object _ruleLock = new();
     private readonly int _selfPid = Environment.ProcessId;
@@ -239,6 +263,11 @@ public sealed class SmartProxyDispatcher : IDisposable
             {
                 var clientPort = remoteEp.Port;
                 var pid = LookupLoopbackClientPid(clientPort, localListenPort);
+                if (pid <= 0)
+                {
+                    await Task.Delay(5, ct).ConfigureAwait(false);
+                    pid = LookupLoopbackClientPid(clientPort, localListenPort);
+                }
                 if (pid > 0)
                 {
                     // GloryVPN.exe's own health probes MUST always test the VPN proxy outbound
@@ -351,26 +380,54 @@ public sealed class SmartProxyDispatcher : IDisposable
             return cached.ExeName;
         }
 
+        string? exe = null;
+
+        // Primary: QueryFullProcessImageName with PROCESS_QUERY_LIMITED_INFORMATION works reliably
+        // even for Chrome/Edge/Brave AppContainer-sandboxed NetworkService child processes!
+        IntPtr hProc = IntPtr.Zero;
         try
         {
-            using var proc = Process.GetProcessById(pid);
-            var exe = NormalizeExeName(proc.ProcessName);
-            if (!string.IsNullOrEmpty(exe))
+            hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc != IntPtr.Zero)
             {
-                _pidCache[pid] = (exe, now + 10_000);
-                if (_pidCache.Count > 256)
+                var sb = new System.Text.StringBuilder(520);
+                var size = sb.Capacity;
+                if (QueryFullProcessImageName(hProc, 0, sb, ref size) && size > 0)
                 {
-                    foreach (var kv in _pidCache)
-                    {
-                        if (now >= kv.Value.ExpiresTick) _pidCache.TryRemove(kv.Key, out _);
-                    }
+                    exe = NormalizeExeName(sb.ToString());
                 }
-                return exe;
             }
         }
-        catch
+        catch { }
+        finally
         {
-            // Process exited rapidly or access restricted
+            if (hProc != IntPtr.Zero) CloseHandle(hProc);
+        }
+
+        if (string.IsNullOrEmpty(exe))
+        {
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                exe = NormalizeExeName(proc.ProcessName);
+            }
+            catch
+            {
+                // Process exited rapidly or access restricted
+            }
+        }
+
+        if (!string.IsNullOrEmpty(exe))
+        {
+            _pidCache[pid] = (exe, now + 10_000);
+            if (_pidCache.Count > 256)
+            {
+                foreach (var kv in _pidCache)
+                {
+                    if (now >= kv.Value.ExpiresTick) _pidCache.TryRemove(kv.Key, out _);
+                }
+            }
+            return exe;
         }
 
         return null;

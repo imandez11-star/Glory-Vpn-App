@@ -413,12 +413,14 @@ fun GloryProductionDrawer(
 fun GloryProductionSettingsScreen(
     isPersian: Boolean,
     bypassIran: Boolean,
+    adBlockEnabled: Boolean,
     splitEnabled: Boolean,
     splitCount: Int,
     hasLogErrors: Boolean,
     isCheckingUpdates: Boolean,
     onBack: () -> Unit,
     onToggleBypassIran: (Boolean) -> Unit,
+    onToggleAdBlock: (Boolean) -> Unit,
     onOpenSplitTunneling: () -> Unit,
     onOpenLogs: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -527,6 +529,62 @@ fun GloryProductionSettingsScreen(
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = palette.onAccent,
                                 checkedTrackColor = palette.emerald
+                            )
+                        )
+                    }
+                }
+
+                // Ad Blocker Toggle
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onToggleAdBlock(!adBlockEnabled) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (adBlockEnabled) palette.accentContainer.copy(alpha = 0.45f) else palette.card,
+                    border = BorderStroke(1.dp, if (adBlockEnabled) palette.accent.copy(alpha = 0.50f) else palette.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = GloryIcons.AdBlock,
+                                contentDescription = null,
+                                tint = if (adBlockEnabled) palette.accent else palette.textMuted,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = if (isPersian) "مسدودسازی تبلیغات (Ad Blocker)" else "Ad & Tracker Blocker",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isPersian) "حذف تبلیغات سایت‌ها، بازی‌ها و ردیاب‌ها (در هسته Xray)" else "Blocks web, game & tracker ad networks in Xray core",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = adBlockEnabled,
+                            onCheckedChange = onToggleAdBlock,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = palette.onAccent,
+                                checkedTrackColor = palette.accent
                             )
                         )
                     }
@@ -1110,7 +1168,7 @@ fun GloryProductionSplitTunnelScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (isPersian) "انتخاب برنامه‌های مجاز یا مستثنی از VPN" else "Choose which apps use or bypass VPN",
+                            text = if (isPersian) "تعیین کنید کدام برنامه‌ها از VPN و کدام مستقیم متصل شوند" else "Control exactly which apps route through VPN or direct",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textMuted
                         )
@@ -1137,9 +1195,15 @@ fun GloryProductionSplitTunnelScreen(
                             )
                             Text(
                                 text = if (enabled) {
-                                    if (isPersian) "${selectedPackages.size} برنامه انتخاب‌شده" else "${selectedPackages.size} apps selected"
+                                    if (isPersian) {
+                                        val modeTag = if (bypassApps) "عبور مستقیم" else "فقط VPN"
+                                        "${GloryJalali.toPersianDigits(selectedPackages.size.toString())} برنامه در حالت «$modeTag»"
+                                    } else {
+                                        val modeTag = if (bypassApps) "Bypass" else "VPN Only"
+                                        "${selectedPackages.size} apps in $modeTag mode"
+                                    }
                                 } else {
-                                    if (isPersian) "غیرفعال (همه برنامه‌ها از VPN عبور می‌کنند)" else "Off (All apps use VPN)"
+                                    if (isPersian) "خاموش — ترافیک تمام برنامه‌ها از VPN عبور می‌کند" else "Off — all device apps route through VPN"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (enabled) palette.emerald else palette.textMuted
@@ -1161,18 +1225,49 @@ fun GloryProductionSplitTunnelScreen(
                     SplitModeCard(
                         modifier = Modifier.weight(1f),
                         title = if (isPersian) "عبور مستقیم (بدون VPN)" else "Bypass VPN (Direct)",
-                        desc = if (isPersian) "برنامه‌های تیک‌خورده مستقیم وصل می‌شوند" else "Selected apps connect directly",
+                        desc = if (isPersian) "همه با VPN؛ فقط تیک‌خورده‌ها مستقیم (مناسب بانک‌ها)" else "All via VPN; checked apps go direct (e.g. banking)",
                         selected = bypassApps,
                         enabled = enabled,
                         onClick = { onSave(enabled, true, selectedPackages) }
                     )
                     SplitModeCard(
                         modifier = Modifier.weight(1f),
-                        title = if (isPersian) "فقط برنامه‌های انتخابی" else "Only Selected Apps",
-                        desc = if (isPersian) "فقط برنامه‌های تیک‌خورده از VPN رد می‌شوند" else "Only selected apps route via VPN",
+                        title = if (isPersian) "فقط برنامه‌های انتخابی" else "Only Selected via VPN",
+                        desc = if (isPersian) "همه مستقیم؛ فقط تیک‌خورده‌ها با VPN (مناسب تلگرام/دیسکورد)" else "All direct; only checked apps use VPN",
                         selected = !bypassApps,
                         enabled = enabled,
                         onClick = { onSave(enabled, false, selectedPackages) }
+                    )
+                }
+
+                // Contextual Plain-Language Guide Banner
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (enabled) palette.accentContainer.copy(alpha = 0.28f) else palette.elevated.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, if (enabled) palette.accent.copy(alpha = 0.35f) else palette.border)
+                ) {
+                    Text(
+                        text = when {
+                            !enabled -> if (isPersian) {
+                                "راهنما: در حالت خاموش، همه برنامه‌های گوشی از VPN عبور می‌کنند. برای جدا کردن برنامه‌های ایرانی یا انتخاب چند برنامه خاص، کلید بالا را روشن کنید."
+                            } else {
+                                "Guide: While disabled, all apps use the VPN tunnel. Turn on Split Tunneling above to bypass local apps or isolate specific apps."
+                            }
+                            bypassApps -> if (isPersian) {
+                                "حالت عبور مستقیم فعال است: کل گوشی از VPN رد می‌شود، اما برنامه‌هایی که پایین تیک می‌زنید مستقیم با اینترنت خودتان وصل می‌شوند (عالی برای همراه بانک، اسنپ، دیوار و بازی‌های آنلاین)."
+                            } else {
+                                "Bypass mode active: All apps use VPN except the ones checked below, which connect directly without VPN (ideal for banking & local apps)."
+                            }
+                            else -> if (isPersian) {
+                                "حالت فقط برنامه‌های انتخابی فعال است: اینترنت کل گوشی مستقیم می‌ماند و فقط برنامه‌های تیک‌خورده پایین از VPN عبور می‌کنند (عالی وقتی فقط تلگرام، اینستاگرام، یوتیوب یا دیسکورد را با VPN می‌خواهید)."
+                            } else {
+                                "VPN-Only mode active: Your phone stays on direct internet and ONLY the apps checked below route through VPN (ideal for Telegram, Instagram, YouTube or Discord)."
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 18.sp),
+                        color = palette.textPrimary.copy(alpha = 0.92f),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                     )
                 }
 

@@ -48,6 +48,8 @@ object GlorySubscriptionBridge {
 
     private const val GLORY_SUB_ID = "glory_vpn_primary_sub"
     private const val GLORY_IRAN_RULE_REMARK = "GloryVPN - Bypass Iran"
+    private const val GLORY_ADBLOCK_RULE_REMARK = "GloryVPN - Ad Blocker"
+    private const val TAG_BLOCK = "block"
     private const val KEY_PREF_ROUTING_RULESET = "pref_routing_ruleset"
     private const val KEY_PREF_DOMAIN_STRATEGY = "pref_routing_domain_strategy"
 
@@ -58,7 +60,7 @@ object GlorySubscriptionBridge {
             if (!MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED, false)) {
                 MmkvManager.encodeSettings(AppConfig.PREF_SPEED_ENABLED, true)
             }
-            applyIranBypassRules(GlorySessionPrefs.isBypassIran(context))
+            syncRoutingRules(context)
             val dir = File(Utils.userAssetPath(context))
             val geoip = File(dir, AppConfig.GEOIP_DAT)
             val geosite = File(dir, AppConfig.GEOSITE_DAT)
@@ -73,13 +75,32 @@ object GlorySubscriptionBridge {
         }
     }
 
+    fun syncRoutingRules(context: Context) {
+        applyRoutingRules(
+            bypassIran = GlorySessionPrefs.isBypassIran(context),
+            adBlockEnabled = GlorySessionPrefs.isAdBlockEnabled(context)
+        )
+    }
+
     /**
-     * Injects or removes Glory VPN's native Xray direct routing rule for Iranian sites & IPs
-     * inside v2rayNG's `pref_routing_ruleset` JSON array.
-     * Uses `geosite:category-ir` (supported by both Chocolate4U and Loyalsoldier geosite.dat)
-     * plus `domain:ir`, major Iranian services, `geoip:ir`, and `geoip:private`.
+     * Backward-compatible wrapper preserving current Ad Blocker rule when only Bypass Iran changes.
      */
     fun applyIranBypassRules(enabled: Boolean) {
+        val rawJson = try {
+            MmkvManager.decodeSettingsString(KEY_PREF_ROUTING_RULESET).orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val adBlockCurrentlyPresent = rawJson.contains(GLORY_ADBLOCK_RULE_REMARK)
+        applyRoutingRules(bypassIran = enabled, adBlockEnabled = adBlockCurrentlyPresent)
+    }
+
+    /**
+     * Injects or removes Glory VPN's native Xray routing rules inside v2rayNG's `pref_routing_ruleset`:
+     * 1. Ad Blocker (`geosite:category-ads-all` + curated ad/tracker domains -> `"block"` blackhole)
+     * 2. Bypass Iran (`geosite:category-ir` + `geoip:ir` + `geoip:private` -> `"direct"`)
+     */
+    fun applyRoutingRules(bypassIran: Boolean, adBlockEnabled: Boolean) {
         try {
             val rawJson = MmkvManager.decodeSettingsString(KEY_PREF_ROUTING_RULESET).orEmpty()
             val existing = try {
@@ -89,7 +110,50 @@ object GlorySubscriptionBridge {
             }
 
             val updated = JSONArray()
-            if (enabled) {
+
+            // 1. Ad Blocker rule placed first so ads on both global and local ad networks are cleanly blocked
+            if (adBlockEnabled) {
+                val adBlockRule = JSONObject().apply {
+                    put("remarks", GLORY_ADBLOCK_RULE_REMARK)
+                    put(
+                        "domain",
+                        JSONArray().apply {
+                            put("geosite:category-ads-all")
+                            put("domain:doubleclick.net")
+                            put("domain:googlesyndication.com")
+                            put("domain:googleadservices.com")
+                            put("domain:adservice.google.com")
+                            put("domain:pagead2.googlesyndication.com")
+                            put("domain:admob.com")
+                            put("domain:app-measurement.com")
+                            put("domain:taboola.com")
+                            put("domain:outbrain.com")
+                            put("domain:unityads.unity3d.com")
+                            put("domain:applovin.com")
+                            put("domain:vungle.com")
+                            put("domain:ironsrc.com")
+                            put("domain:adjust.com")
+                            put("domain:appsflyer.com")
+                            put("domain:branch.io")
+                            put("domain:ads.tiktok.com")
+                            put("domain:ads.twitter.com")
+                            put("domain:yektanet.com")
+                            put("domain:tapsell.ir")
+                            put("domain:mediaad.org")
+                            put("domain:sabavision.com")
+                            put("domain:kaprila.com")
+                            put("domain:adivery.com")
+                        }
+                    )
+                    put("outboundTag", TAG_BLOCK)
+                    put("enabled", true)
+                    put("locked", false)
+                }
+                updated.put(adBlockRule)
+            }
+
+            // 2. Bypass Iran direct rule
+            if (bypassIran) {
                 val iranRule = JSONObject().apply {
                     put("remarks", GLORY_IRAN_RULE_REMARK)
                     put(
@@ -125,22 +189,22 @@ object GlorySubscriptionBridge {
 
             for (i in 0 until existing.length()) {
                 val item = existing.optJSONObject(i) ?: continue
-                if (item.optString("remarks") == GLORY_IRAN_RULE_REMARK) continue
+                val remark = item.optString("remarks")
+                if (remark == GLORY_IRAN_RULE_REMARK || remark == GLORY_ADBLOCK_RULE_REMARK) continue
                 updated.put(item)
             }
 
             MmkvManager.encodeSettings(KEY_PREF_ROUTING_RULESET, updated.toString())
-            if (enabled) {
+            if (bypassIran || adBlockEnabled) {
                 MmkvManager.encodeSettings(KEY_PREF_DOMAIN_STRATEGY, "IPIfNonMatch")
             }
             GloryDiagnosticsLog.log(
                 "ROUTING",
-                if (enabled) "Bypass Iran Sites & IPs ENABLED (geosite:category-ir + geoip:ir -> direct)"
-                else "Bypass Iran Sites & IPs DISABLED (all traffic via VPN)",
+                "Routing updated: bypassIran=$bypassIran, adBlock=$adBlockEnabled",
                 GloryLogLevel.INFO
             )
         } catch (t: Throwable) {
-            GloryDiagnosticsLog.log("ROUTING", "applyIranBypassRules warning: ${t.message}", GloryLogLevel.WARN)
+            GloryDiagnosticsLog.log("ROUTING", "applyRoutingRules warning: ${t.message}", GloryLogLevel.WARN)
         }
     }
 
@@ -322,7 +386,7 @@ object GlorySubscriptionBridge {
         val cfg = MmkvManager.decodeServerConfig(guid)
         GloryDiagnosticsLog.log(
             "VPN",
-            "Starting Xray -> ${cfg?.remarks} [${cfg?.configType?.name}] ${cfg?.server}:${cfg?.serverPort} (vpnMode=${isVpnMode()}, bypassIran=${GlorySessionPrefs.isBypassIran(context)})",
+            "Starting Xray -> ${cfg?.remarks} [${cfg?.configType?.name}] ${cfg?.server}:${cfg?.serverPort} (vpnMode=${isVpnMode()}, bypassIran=${GlorySessionPrefs.isBypassIran(context)}, adBlock=${GlorySessionPrefs.isAdBlockEnabled(context)})",
             GloryLogLevel.INFO
         )
         LauncherManager.startService(context, guid)
@@ -335,7 +399,7 @@ object GlorySubscriptionBridge {
     }
 
     fun restartV2Ray(context: Context) {
-        applyIranBypassRules(GlorySessionPrefs.isBypassIran(context))
+        syncRoutingRules(context)
         GloryDiagnosticsLog.log("VPN", "Restarting active VPN daemon", GloryLogLevel.INFO)
         LauncherManager.restartService(context)
     }

@@ -99,19 +99,66 @@ public static class SingBoxTunConfigBuilder
         "discord.co"
     ];
 
-    // Expands common multi-process desktop apps (Electron, Chromium, game launchers) so child
-    // helper processes that actually open voice/WebRTC sockets are matched alongside the main exe.
+    private static readonly string[] BuiltInAdBlockSuffixes =
+    [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "ads.google.com",
+        "admob.com",
+        "taboola.com",
+        "outbrain.com",
+        "adnxs.com",
+        "criteo.com",
+        "criteo.net",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "amazon-adsystem.com",
+        "unityads.unity3d.com",
+        "applovin.com",
+        "vungle.com",
+        "ironsrc.com",
+        "chartboost.com",
+        "mopub.com",
+        "scorecardresearch.com",
+        "quantserve.com",
+        "zedo.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "mgid.com",
+        "revcontent.com",
+        "yektanet.com",
+        "sanjagh.pro",
+        "tapsell.ir",
+        "adad.ir",
+        "mediaad.org"
+    ];
+
+    // Expands common multi-process desktop apps (Electron, Chromium, browsers, game launchers) so child
+    // helper processes that actually open HTTP/WebRTC sockets are matched alongside the main exe.
     private static readonly Dictionary<string, string[]> ProcessFamilies = new(StringComparer.OrdinalIgnoreCase)
     {
         ["discord.exe"] = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe", "Update.exe"],
         ["discordptb.exe"] = ["DiscordPTB.exe", "Discord.exe", "Update.exe"],
         ["discordcanary.exe"] = ["DiscordCanary.exe", "Discord.exe", "Update.exe"],
         ["telegram.exe"] = ["Telegram.exe", "Updater.exe"],
-        ["chrome.exe"] = ["chrome.exe", "chrome_proxy.exe"],
-        ["msedge.exe"] = ["msedge.exe", "msedgewebview2.exe"],
-        ["brave.exe"] = ["brave.exe"],
-        ["firefox.exe"] = ["firefox.exe"],
-        ["opera.exe"] = ["opera.exe", "opera_gx.exe"],
+        ["chrome.exe"] = ["chrome.exe", "chrome_proxy.exe", "GoogleUpdate.exe"],
+        ["msedge.exe"] = ["msedge.exe", "msedgewebview2.exe", "msedge_proxy.exe"],
+        ["brave.exe"] = ["brave.exe", "brave_proxy.exe"],
+        ["firefox.exe"] = ["firefox.exe", "plugin-container.exe"],
+        ["opera.exe"] = ["opera.exe", "opera_gx.exe", "opera_crashreporter.exe"],
+        ["opera_gx.exe"] = ["opera_gx.exe", "opera.exe"],
+        ["vivaldi.exe"] = ["vivaldi.exe"],
+        ["zen.exe"] = ["zen.exe"],
+        ["arc.exe"] = ["Arc.exe"],
+        ["chromium.exe"] = ["chromium.exe"],
+        ["waterfox.exe"] = ["waterfox.exe"],
+        ["librewolf.exe"] = ["librewolf.exe"],
+        ["browser.exe"] = ["browser.exe"],
         ["steam.exe"] = ["steam.exe", "steamwebhelper.exe", "steamservice.exe"],
         ["epicgameslauncher.exe"] = ["EpicGamesLauncher.exe", "EpicWebHelper.exe"],
         ["riotclientservices.exe"] = ["RiotClientServices.exe", "RiotClientUx.exe", "VALORANT-Win64-Shipping.exe"],
@@ -130,7 +177,8 @@ public static class SingBoxTunConfigBuilder
         SplitTunnelMode splitMode,
         IEnumerable<string>? splitProcesses,
         IEnumerable<string>? directDomains = null,
-        IEnumerable<string>? proxyDomains = null)
+        IEnumerable<string>? proxyDomains = null,
+        bool adBlockEnabled = false)
     {
         var localDnsIp = IsValidIpv4(physicalDnsIp) ? physicalDnsIp.Trim() : "223.5.5.5";
         var expandedApps = ExpandProcessList(splitProcesses);
@@ -175,10 +223,20 @@ public static class SingBoxTunConfigBuilder
         // Explicit user proxy domains -> remote DNS over VPN
         AddDomainDnsRule(dnsRules, userProxyFull, userProxySuffix, userProxyKeyword, "remote-dns");
 
+        // Always resolve Iranian sites via local ISP DNS so domestic banking/CDN stays fast
+        // while ALL global domains resolve cleanly via remote-dns (prevents Windows svchost.exe
+        // DNS Client from returning poisoned Iranian 10.10.34.x IPs to Chrome/Edge/Firefox!).
+        if (bypassIran || isProxyOnlySelected)
+        {
+            dnsRules.Add(new Dictionary<string, object>
+            {
+                ["domain_suffix"] = BuiltInIranDomainSuffixes,
+                ["server"] = "local-dns"
+            });
+        }
+
         if (isProxyOnlySelected)
         {
-            // Only selected apps (and Discord voice/media if Discord is selected) use remote DNS;
-            // all other Windows apps fall through to local-dns!
             dnsRules.Add(new Dictionary<string, object>
             {
                 ["process_name"] = expandedApps,
@@ -194,25 +252,13 @@ public static class SingBoxTunConfigBuilder
                 });
             }
         }
-        else
+        else if (splitMode == SplitTunnelMode.BypassSelected && hasSelectedApps)
         {
-            if (splitMode == SplitTunnelMode.BypassSelected && hasSelectedApps)
+            dnsRules.Add(new Dictionary<string, object>
             {
-                dnsRules.Add(new Dictionary<string, object>
-                {
-                    ["process_name"] = expandedApps,
-                    ["server"] = "local-dns"
-                });
-            }
-
-            if (bypassIran)
-            {
-                dnsRules.Add(new Dictionary<string, object>
-                {
-                    ["domain_suffix"] = BuiltInIranDomainSuffixes,
-                    ["server"] = "local-dns"
-                });
-            }
+                ["process_name"] = expandedApps,
+                ["server"] = "local-dns"
+            });
         }
 
         var dns = new Dictionary<string, object>
@@ -233,7 +279,7 @@ public static class SingBoxTunConfigBuilder
                 }
             },
             ["rules"] = dnsRules,
-            ["final"] = isProxyOnlySelected ? "local-dns" : "remote-dns",
+            ["final"] = "remote-dns",
             ["strategy"] = "ipv4_only",
             ["independent_cache"] = true
         };
@@ -332,6 +378,24 @@ public static class SingBoxTunConfigBuilder
                 ["outbound"] = "xray-proxy"
             });
         }
+
+        // Ad Blocker & Trackers (v1.11+ native reject action; never touches YouTube/Instagram video domains)
+        if (adBlockEnabled)
+        {
+            routeRules.Add(new Dictionary<string, object>
+            {
+                ["domain_suffix"] = BuiltInAdBlockSuffixes,
+                ["action"] = "reject"
+            });
+        }
+
+        // Reject browser HTTP/3 QUIC (UDP 443) so Chrome/Edge/Brave/Firefox cleanly fall back
+        // to fast TLS/TCP instead of stalling on proxies that drop QUIC — NEVER affects Discord Voice UDP!
+        routeRules.Add(new Dictionary<string, object>
+        {
+            ["protocol"] = "quic",
+            ["action"] = "reject"
+        });
 
         // Per-App Split Tunneling (TCP + UDP!)
         if (isProxyOnlySelected)
