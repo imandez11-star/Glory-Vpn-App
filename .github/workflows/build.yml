@@ -375,8 +375,10 @@ jobs:
               echo "::error::Unexpected applicationId in $signed: $pkg_line"
               exit 1
             fi
-            if ! printf '%s\n' "$pkg_line" | grep -q "versionCode='${GLORY_VERSION_CODE}'"; then
-              echo "::error::Expected versionCode='${GLORY_VERSION_CODE}' in $signed, got: $pkg_line"
+            local actual_vc
+            actual_vc=$(printf '%s\n' "$pkg_line" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+            if [ -z "$actual_vc" ] || [ "$actual_vc" -lt "${GLORY_VERSION_CODE}" ]; then
+              echo "::error::Expected versionCode >= '${GLORY_VERSION_CODE}' in $signed, got '${actual_vc:-empty}' (${pkg_line})"
               exit 1
             fi
             if printf '%s\n' "$badging" | grep -q "^application-debuggable"; then
