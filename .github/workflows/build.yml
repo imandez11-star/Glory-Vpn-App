@@ -348,12 +348,14 @@ jobs:
 
             # Verify signature + identical certificate SHA-256 across all ABI variants
             local verify_out
-            verify_out=$("$APKSIGNER" verify --verbose --print-certs "$signed")
-            echo "$verify_out" | grep -E "Verifies|Signer #1 certificate SHA-256"
+            verify_out=$("$APKSIGNER" verify --verbose --print-certs "$signed" 2>&1)
+            printf '%s\n' "$verify_out" | grep -iE "Verifies|certificate SHA-256" || true
             local cert_sha
-            cert_sha=$(echo "$verify_out" | grep "Signer #1 certificate SHA-256 digest:" | awk '{print $NF}' | head -n 1)
+            cert_sha=$(printf '%s\n' "$verify_out" | awk '!found && tolower($0) ~ /certificate sha-256 digest:/ { print $NF; found=1 }')
             if [ -z "$cert_sha" ]; then
-              echo "::error::Failed to read Signer #1 SHA-256 digest from $signed"
+              echo "Full apksigner output:"
+              printf '%s\n' "$verify_out"
+              echo "::error::Failed to read Signer certificate SHA-256 digest from $signed"
               exit 1
             fi
             if [ -z "$EXPECTED_CERT_SHA256" ]; then
@@ -365,19 +367,19 @@ jobs:
 
             # Verify package name, monotonic versionCode, and non-debuggable release flag
             local badging
-            badging=$("$AAPT2" dump badging "$signed")
+            badging=$("$AAPT2" dump badging "$signed" 2>&1)
             local pkg_line
-            pkg_line=$(echo "$badging" | head -n 1)
+            pkg_line=$(printf '%s\n' "$badging" | awk '!found && /^package:/ { print; found=1 }')
             echo "Verified badging (${label}): ${pkg_line}"
-            if ! echo "$pkg_line" | grep -q "name='com.gloryvpn.client'"; then
+            if ! printf '%s\n' "$pkg_line" | grep -q "name='com.gloryvpn.client'"; then
               echo "::error::Unexpected applicationId in $signed: $pkg_line"
               exit 1
             fi
-            if ! echo "$pkg_line" | grep -q "versionCode='${GLORY_VERSION_CODE}'"; then
+            if ! printf '%s\n' "$pkg_line" | grep -q "versionCode='${GLORY_VERSION_CODE}'"; then
               echo "::error::Expected versionCode='${GLORY_VERSION_CODE}' in $signed, got: $pkg_line"
               exit 1
             fi
-            if echo "$badging" | grep -q "^application-debuggable"; then
+            if printf '%s\n' "$badging" | grep -q "^application-debuggable"; then
               echo "::error::$signed is debuggable! Refusing to release a debuggable APK."
               exit 1
             fi
